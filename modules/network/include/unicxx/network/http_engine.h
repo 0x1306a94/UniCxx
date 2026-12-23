@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 
@@ -40,5 +41,10 @@ class IHttpEngine {
     virtual RequestId send(const HttpRequest &request, HttpCallback callback) = 0;
     virtual void cancel(RequestId requestId) = 0;
 };
+
+std::shared_ptr<IHttpEngine> createPlatformHttpEngine();
+
+std::shared_ptr<IHttpEngine> defaultHttpEngine();
+void setDefaultHttpEngine(std::shared_ptr<IHttpEngine> engine);
 
 }  // namespace unicxx::network

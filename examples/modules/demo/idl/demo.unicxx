@@ -10,16 +10,9 @@ enum DemoStatus {
   ERROR,
 }
 
-struct DemoItem {
-  id: string;
-  title: string;
-}
-
 struct DemoState {
   status: DemoStatus;
-  items: list<DemoItem>;
-  has_more: bool;
-  last_synced_note: optional<string>;
+  uuid: optional<string>;
   error_message: optional<string>;
 }
 
@@ -29,8 +22,6 @@ callback DemoObserver {
 
 interface DemoStore {
   subscribe(observer: DemoObserver);
-  refresh();
-  load_more();
-  save_note(note: string);
+  fetch_uuid();
   destroy();
 }

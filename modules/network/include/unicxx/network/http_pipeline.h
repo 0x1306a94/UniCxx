@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace unicxx {
@@ -43,7 +44,11 @@ class HttpPipeline : public std::enable_shared_from_this<HttpPipeline> {
 
     std::shared_ptr<IHttpEngine> engine_;
     std::shared_ptr<logger::ILogger> logger_;
+    mutable std::mutex interceptorsMutex_;
     std::vector<std::shared_ptr<IHttpInterceptor>> interceptors_;
 };
+
+std::shared_ptr<HttpPipeline> defaultHttpPipeline();
+void setDefaultHttpPipeline(std::shared_ptr<HttpPipeline> pipeline);
 
 }  // namespace unicxx::network

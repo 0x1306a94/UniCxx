@@ -22,6 +22,9 @@ class ILogger {
 // Implemented per platform under src/platform/<os>/ without #ifdef macros.
 std::shared_ptr<ILogger> createPlatformLogger();
 
+std::shared_ptr<ILogger> defaultLogger();
+void setDefaultLogger(std::shared_ptr<ILogger> logger);
+
 class FilteredLogger final : public ILogger {
   public:
     FilteredLogger(LogLevel minLevel, std::shared_ptr<ILogger> sink);

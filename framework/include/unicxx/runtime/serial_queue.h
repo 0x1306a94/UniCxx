@@ -13,7 +13,8 @@ namespace unicxx {
 
 class ThreadPool {
   public:
-    explicit ThreadPool(size_t workerCount = 2);
+    // 0 selects an automatic worker count based on hardware_concurrency() (clamped to 2..4).
+    explicit ThreadPool(size_t workerCount = 0);
     ~ThreadPool();
 
     ThreadPool(const ThreadPool &) = delete;
@@ -21,6 +22,9 @@ class ThreadPool {
 
     void submit(std::function<void()> task);
     void shutdown();
+
+    static std::shared_ptr<ThreadPool> shared();
+    static void setShared(std::shared_ptr<ThreadPool> pool);
 
   private:
     void workerLoop();

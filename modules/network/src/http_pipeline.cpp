@@ -4,6 +4,58 @@
 
 namespace unicxx::network {
 
+namespace {
+
+std::mutex &defaultNetworkMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::shared_ptr<IHttpEngine> &defaultEngineSlot() {
+    static std::shared_ptr<IHttpEngine> instance;
+    return instance;
+}
+
+std::shared_ptr<HttpPipeline> &defaultPipelineSlot() {
+    static std::shared_ptr<HttpPipeline> instance;
+    return instance;
+}
+
+}  // namespace
+
+std::shared_ptr<IHttpEngine> defaultHttpEngine() {
+    std::lock_guard<std::mutex> lock(defaultNetworkMutex());
+    auto &slot = defaultEngineSlot();
+    if (!slot) {
+        slot = createPlatformHttpEngine();
+    }
+    return slot;
+}
+
+void setDefaultHttpEngine(std::shared_ptr<IHttpEngine> engine) {
+    std::lock_guard<std::mutex> lock(defaultNetworkMutex());
+    defaultEngineSlot() = std::move(engine);
+    defaultPipelineSlot().reset();
+}
+
+std::shared_ptr<HttpPipeline> defaultHttpPipeline() {
+    std::lock_guard<std::mutex> lock(defaultNetworkMutex());
+    auto &pipelineSlot = defaultPipelineSlot();
+    if (!pipelineSlot) {
+        auto &engineSlot = defaultEngineSlot();
+        if (!engineSlot) {
+            engineSlot = createPlatformHttpEngine();
+        }
+        pipelineSlot = std::make_shared<HttpPipeline>(engineSlot, logger::defaultLogger());
+    }
+    return pipelineSlot;
+}
+
+void setDefaultHttpPipeline(std::shared_ptr<HttpPipeline> pipeline) {
+    std::lock_guard<std::mutex> lock(defaultNetworkMutex());
+    defaultPipelineSlot() = std::move(pipeline);
+}
+
 HttpPipeline::HttpPipeline(std::shared_ptr<IHttpEngine> engine,
                            std::shared_ptr<logger::ILogger> logSink)
     : engine_(std::move(engine))
@@ -12,6 +64,7 @@ HttpPipeline::HttpPipeline(std::shared_ptr<IHttpEngine> engine,
 
 void HttpPipeline::addInterceptor(std::shared_ptr<IHttpInterceptor> interceptor) {
     if (interceptor) {
+        std::lock_guard<std::mutex> lock(interceptorsMutex_);
         interceptors_.push_back(std::move(interceptor));
     }
 }
@@ -45,12 +98,19 @@ void HttpPipeline::cancel(RequestId requestId) {
 }
 
 RequestId HttpPipeline::proceed(size_t index, HttpRequest request, HttpCallback callback) {
-    if (index < interceptors_.size()) {
+    std::shared_ptr<IHttpInterceptor> interceptor;
+    {
+        std::lock_guard<std::mutex> lock(interceptorsMutex_);
+        if (index < interceptors_.size()) {
+            interceptor = interceptors_[index];
+        }
+    }
+    if (interceptor) {
         auto self = shared_from_this();
         auto nextFn = [self, index](HttpRequest nextReq, HttpCallback nextCb) -> RequestId {
             return self->proceed(index + 1, std::move(nextReq), std::move(nextCb));
         };
-        return interceptors_[index]->intercept(std::move(request), std::move(nextFn), std::move(callback));
+        return interceptor->intercept(std::move(request), std::move(nextFn), std::move(callback));
     }
 
     if (logger_) {

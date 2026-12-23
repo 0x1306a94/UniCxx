@@ -2,7 +2,6 @@
 
 #include "demo/demo_observer.h"
 #include "unicxx/network/http_pipeline.h"
-#include "unicxx/storage/secure_storage.h"
 
 #include <gtest/gtest.h>
 
@@ -10,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace unicxx::mod::demo {
@@ -18,8 +18,9 @@ namespace {
 class InlineMainDispatcher final : public IMainDispatcher {
   public:
     void post(std::function<void()> task) override {
-        if (task)
+        if (task) {
             task();
+        }
     }
     bool isMainThread() const override {
         return true;
@@ -80,114 +81,133 @@ class RecordingDemoObserver final : public DemoObserver {
         return states_.back();
     }
 
+    size_t count() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return states_.size();
+    }
+
   private:
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::vector<DemoState> states_;
 };
 
-TEST(DemoStoreTest, RefreshAndLoadMorePagination) {
+TEST(DemoStoreTest, FetchUuidSuccess) {
     auto pool = std::make_shared<ThreadPool>(2);
     auto queue = std::make_shared<SerialQueue>(pool);
     auto dispatcher = std::make_shared<InlineMainDispatcher>();
-    auto eventBus = std::make_shared<EventBus>();
-    auto storage = std::make_shared<storage::MemorySecureStorage>();
     auto engine = std::make_shared<MockHttpEngine>();
 
-    engine->setHandler([pool](const network::HttpRequest &req, network::HttpCallback cb) {
-        pool->submit([url = req.url, cb = std::move(cb)]() {
+    std::string requestedUrl;
+    engine->setHandler([pool, &requestedUrl](const network::HttpRequest &req, network::HttpCallback cb) {
+        requestedUrl = req.url;
+        pool->submit([cb = std::move(cb)]() {
             network::HttpResponse resp;
             resp.statusCode = 200;
-            if (url.find("page=1") != std::string::npos) {
-                resp.body = R"({"has_more":true,"items":[{"id":"1","title":"Alpha"},{"id":"2","title":"Beta"}]})";
-            } else {
-                resp.body = R"({"has_more":false,"items":[{"id":"3","title":"Gamma"}]})";
-            }
+            resp.body = R"({"uuid":"123e4567-e89b-12d3-a456-426614174000"})";
             cb(std::move(resp));
         });
     });
 
     auto pipeline = std::make_shared<network::HttpPipeline>(engine);
-    auto store = DemoStoreImpl::create(queue, dispatcher, pipeline, storage, eventBus);
+    auto store = DemoStoreImpl::create(queue, dispatcher, pipeline);
     auto observer = std::make_shared<RecordingDemoObserver>();
     store->subscribe(observer);
 
-    store->refresh();
+    store->fetchUuid();
     ASSERT_TRUE(observer->waitUntil([](const DemoState &s) {
-        return s.status == DemoStatus::Ready && s.items.size() == 2;
+        return s.status == DemoStatus::Ready && s.uuid.has_value();
     }));
-    EXPECT_TRUE(observer->latest().hasMore);
 
-    store->loadMore();
-    ASSERT_TRUE(observer->waitUntil([](const DemoState &s) {
-        return s.items.size() == 3 && !s.hasMore;
-    }));
-    EXPECT_EQ(observer->latest().items[2].title, "Gamma");
+    EXPECT_EQ(requestedUrl, "https://httpbin.org/uuid");
+    EXPECT_EQ(*observer->latest().uuid, "123e4567-e89b-12d3-a456-426614174000");
+    EXPECT_FALSE(observer->latest().errorMessage.has_value());
 
     store->destroy();
     pool->shutdown();
 }
 
-TEST(DemoStoreTest, RefreshDiscardsStaleLoadMoreByEpoch) {
+TEST(DemoStoreTest, FetchUuidHandlesErrorsAndRecoversOnRetry) {
     auto pool = std::make_shared<ThreadPool>(2);
     auto queue = std::make_shared<SerialQueue>(pool);
     auto dispatcher = std::make_shared<InlineMainDispatcher>();
-    auto eventBus = std::make_shared<EventBus>();
-    auto storage = std::make_shared<storage::MemorySecureStorage>();
     auto engine = std::make_shared<MockHttpEngine>();
 
-    std::mutex heldMutex;
-    std::condition_variable heldCv;
-    network::HttpCallback heldLoadMore;
-    std::atomic<int> refreshSeq{0};
-
-    engine->setHandler([&](const network::HttpRequest &req, network::HttpCallback cb) {
-        if (req.url.find("page=2") != std::string::npos) {
-            {
-                std::lock_guard<std::mutex> lock(heldMutex);
-                heldLoadMore = std::move(cb);
-            }
-            heldCv.notify_all();
-            return;
-        }
-        const int seq = refreshSeq.fetch_add(1) + 1;
+    std::atomic<int> attempt{0};
+    engine->setHandler([pool, &attempt](const network::HttpRequest & /*req*/, network::HttpCallback cb) {
+        const int seq = attempt.fetch_add(1) + 1;
         pool->submit([seq, cb = std::move(cb)]() {
             network::HttpResponse resp;
-            resp.statusCode = 200;
-            resp.body = (seq == 1)
-                ? R"({"has_more":true,"items":[{"id":"old-1","title":"Old"}]})"
-                : R"({"has_more":true,"items":[{"id":"new-1","title":"Fresh"}]})";
+            if (seq == 1) {
+                resp.statusCode = 503;
+            } else {
+                resp.statusCode = 200;
+                resp.body = R"({"uuid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"})";
+            }
             cb(std::move(resp));
         });
     });
 
     auto pipeline = std::make_shared<network::HttpPipeline>(engine);
-    auto store = DemoStoreImpl::create(queue, dispatcher, pipeline, storage, eventBus);
+    auto store = DemoStoreImpl::create(queue, dispatcher, pipeline);
     auto observer = std::make_shared<RecordingDemoObserver>();
     store->subscribe(observer);
 
-    store->refresh();
+    store->fetchUuid();
     ASSERT_TRUE(observer->waitUntil([](const DemoState &s) {
-        return s.status == DemoStatus::Ready && s.items.size() == 1 && s.items[0].id == "old-1";
+        return s.status == DemoStatus::Error;
     }));
+    ASSERT_TRUE(observer->latest().errorMessage.has_value());
+    EXPECT_EQ(*observer->latest().errorMessage, "HTTP 503");
 
-    store->loadMore();
+    store->fetchUuid();
+    ASSERT_TRUE(observer->waitUntil([](const DemoState &s) {
+        return s.status == DemoStatus::Ready && s.uuid.has_value();
+    }));
+    EXPECT_EQ(*observer->latest().uuid, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    EXPECT_FALSE(observer->latest().errorMessage.has_value());
+
+    store->destroy();
+    pool->shutdown();
+}
+
+TEST(DemoStoreTest, DestroyIgnoresInFlightResponse) {
+    auto pool = std::make_shared<ThreadPool>(2);
+    auto queue = std::make_shared<SerialQueue>(pool);
+    auto dispatcher = std::make_shared<InlineMainDispatcher>();
+    auto engine = std::make_shared<MockHttpEngine>();
+
+    std::mutex heldMutex;
+    std::condition_variable heldCv;
+    network::HttpCallback heldCallback;
+
+    engine->setHandler([&](const network::HttpRequest & /*req*/, network::HttpCallback cb) {
+        {
+            std::lock_guard<std::mutex> lock(heldMutex);
+            heldCallback = std::move(cb);
+        }
+        heldCv.notify_all();
+    });
+
+    auto pipeline = std::make_shared<network::HttpPipeline>(engine);
+    auto store = DemoStoreImpl::create(queue, dispatcher, pipeline);
+    auto observer = std::make_shared<RecordingDemoObserver>();
+    store->subscribe(observer);
+
+    store->fetchUuid();
     {
         std::unique_lock<std::mutex> lock(heldMutex);
         ASSERT_TRUE(heldCv.wait_for(lock, std::chrono::seconds(2), [&]() {
-            return static_cast<bool>(heldLoadMore);
+            return static_cast<bool>(heldCallback);
         }));
     }
 
-    store->refresh();
-    ASSERT_TRUE(observer->waitUntil([](const DemoState &s) {
-        return s.status == DemoStatus::Ready && s.items.size() == 1 && s.items[0].id == "new-1";
-    }));
+    store->destroy();
 
-    network::HttpResponse staleResp;
-    staleResp.statusCode = 200;
-    staleResp.body = R"({"has_more":false,"items":[{"id":"stale-2","title":"Stale"}]})";
-    heldLoadMore(std::move(staleResp));
+    network::HttpResponse lateResp;
+    lateResp.statusCode = 200;
+    lateResp.body = R"({"uuid":"late-uuid"})";
+    heldCallback(std::move(lateResp));
 
     std::mutex flushMutex;
     std::condition_variable flushCv;
@@ -206,38 +226,7 @@ TEST(DemoStoreTest, RefreshDiscardsStaleLoadMoreByEpoch) {
         }));
     }
 
-    ASSERT_EQ(observer->latest().items.size(), 1u);
-    EXPECT_EQ(observer->latest().items[0].id, "new-1");
-
-    store->destroy();
-    pool->shutdown();
-}
-
-TEST(DemoStoreTest, SaveNotePersistsToStorageAndSyncsAcrossStores) {
-    auto pool = std::make_shared<ThreadPool>(2);
-    auto queueA = std::make_shared<SerialQueue>(pool);
-    auto queueB = std::make_shared<SerialQueue>(pool);
-    auto dispatcher = std::make_shared<InlineMainDispatcher>();
-    auto eventBus = std::make_shared<EventBus>();
-    auto storage = std::make_shared<storage::MemorySecureStorage>();
-    auto pipeline = std::make_shared<network::HttpPipeline>(std::make_shared<MockHttpEngine>());
-
-    auto storeA = DemoStoreImpl::create(queueA, dispatcher, pipeline, storage, eventBus);
-    auto storeB = DemoStoreImpl::create(queueB, dispatcher, pipeline, storage, eventBus);
-    auto obsB = std::make_shared<RecordingDemoObserver>();
-    storeB->subscribe(obsB);
-
-    storeA->saveNote("hello-unicxx");
-    ASSERT_TRUE(obsB->waitUntil([](const DemoState &s) {
-        return s.lastSyncedNote.has_value() && *s.lastSyncedNote == "hello-unicxx";
-    }));
-
-    auto stored = storage->get("demo.note");
-    ASSERT_TRUE(stored.isOk());
-    EXPECT_EQ(stored.value(), "hello-unicxx");
-
-    storeA->destroy();
-    storeB->destroy();
+    EXPECT_FALSE(observer->latest().uuid.has_value());
     pool->shutdown();
 }
 
