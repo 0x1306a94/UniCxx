@@ -287,5 +287,158 @@ struct BadMap {
     EXPECT_NE(parsed.error.find("map key type must be 'string'"), std::string::npos);
 }
 
+TEST(IdlGenTest, GeneratesStringOnlyJsonCodeAndSkipsInternalOnPlatforms) {
+    constexpr const char *kJsonIdl = R"(
+module pay;
+namespace unicxx::mod::pay;
+objc_prefix UCPay;
+java_package io.unicxx.pay;
+
+@json
+enum PayStatus {
+  PENDING,
+  @json("paid_ok")
+  PAID,
+}
+
+@json
+struct PayItem {
+  @json("itemId")
+  item_id: string;
+  amount_cents: i64;
+  status: PayStatus;
+}
+
+@internal @json
+struct PayApiResponse {
+  items: list<PayItem>;
+  note: optional<string>;
+  extra: map<string, i32>;
+}
+
+interface PayService {
+  refresh();
+}
+)";
+    auto parsed = parseIdl(kJsonIdl);
+    ASSERT_TRUE(parsed.ok()) << parsed.error;
+    ASSERT_EQ(parsed.module.enums.size(), 1u);
+    EXPECT_TRUE(parsed.module.enums[0].json);
+    EXPECT_FALSE(parsed.module.enums[0].internal);
+    EXPECT_EQ(parsed.module.enums[0].values[1].jsonName, "paid_ok");
+    ASSERT_EQ(parsed.module.structs.size(), 2u);
+    EXPECT_TRUE(parsed.module.structs[0].json);
+    EXPECT_FALSE(parsed.module.structs[0].internal);
+    EXPECT_EQ(parsed.module.structs[0].fields[0].jsonName, "itemId");
+    EXPECT_TRUE(parsed.module.structs[1].json);
+    EXPECT_TRUE(parsed.module.structs[1].internal);
+
+    auto cppMap = indexByPath(createCppGenerator()->generate(parsed.module));
+    ASSERT_TRUE(cppMap.contains("cpp/pay/pay_json.h"));
+    ASSERT_TRUE(cppMap.contains("cpp/pay/pay_json.cpp"));
+    ASSERT_TRUE(cppMap.contains("cpp/pay/pay_api_response.h"));
+
+    const auto &jsonHeader = cppMap["cpp/pay/pay_json.h"];
+    EXPECT_EQ(jsonHeader.find("nlohmann/json.hpp"), std::string::npos);
+    EXPECT_NE(jsonHeader.find("std::string toJsonString(PayStatus value);"), std::string::npos);
+    EXPECT_NE(jsonHeader.find("std::string toJsonString(const PayItem& value);"), std::string::npos);
+    EXPECT_NE(jsonHeader.find("std::string toJsonString(const PayApiResponse& value);"),
+              std::string::npos);
+    EXPECT_NE(jsonHeader.find("fromJsonString(std::string_view text)"), std::string::npos);
+
+    const auto &jsonSource = cppMap["cpp/pay/pay_json.cpp"];
+    EXPECT_NE(jsonSource.find("#include <nlohmann/json.hpp>"), std::string::npos);
+    EXPECT_NE(jsonSource.find("\"paid_ok\""), std::string::npos);
+    EXPECT_NE(jsonSource.find("\"itemId\""), std::string::npos);
+
+    // @internal structs must be skipped on Apple, Android, and Harmony
+    auto appleMap = indexByPath(createAppleGenerator()->generate(parsed.module));
+    EXPECT_TRUE(appleMap.contains("apple/unicxx/pay/UCPayItem.h"));
+    EXPECT_FALSE(appleMap.contains("apple/unicxx/pay/UCPayApiResponse.h"));
+    EXPECT_FALSE(appleMap.contains("apple/unicxx/pay/UCPayApiResponse.mm"));
+    EXPECT_EQ(appleMap["apple/unicxx/pay/UCPayTypesPrivate.h"].find("PayApiResponse"),
+              std::string::npos);
+
+    auto androidMap = indexByPath(createAndroidGenerator()->generate(parsed.module));
+    EXPECT_TRUE(androidMap.contains("android/io/unicxx/pay/PayItem.kt"));
+    EXPECT_FALSE(androidMap.contains("android/io/unicxx/pay/PayApiResponse.kt"));
+
+    auto harmonyMap = indexByPath(createHarmonyGenerator()->generate(parsed.module));
+    EXPECT_TRUE(harmonyMap.contains("harmony/libunicxx/src/main/cpp/napi/pay_item_napi.cpp"));
+    EXPECT_FALSE(
+        harmonyMap.contains("harmony/libunicxx/src/main/cpp/napi/pay_api_response_napi.cpp"));
+    EXPECT_EQ(harmonyMap["harmony/libunicxx/src/main/cpp/types/libunicxx/generated/Index.d.ts"].find(
+                  "PayApiResponse"),
+              std::string::npos);
+}
+
+TEST(IdlGenTest, ValidatesJsonAndInternalAnnotationConstraints) {
+    // 1. @json struct referencing non-@json struct
+    {
+        auto parsed = parseIdl(R"(
+module demo;
+struct Inner { x: i32; }
+@json
+struct Outer { inner: Inner; }
+)");
+        EXPECT_FALSE(parsed.ok());
+        EXPECT_NE(parsed.error.find("must also be annotated with @json"), std::string::npos);
+    }
+
+    // 2. @json struct with bytes field
+    {
+        auto parsed = parseIdl(R"(
+module demo;
+@json
+struct WithBytes { raw: bytes; }
+)");
+        EXPECT_FALSE(parsed.ok());
+        EXPECT_NE(parsed.error.find("bytes type is not supported in @json struct"),
+                  std::string::npos);
+    }
+
+    // 3. Public struct referencing @internal struct
+    {
+        auto parsed = parseIdl(R"(
+module demo;
+@internal
+struct Secret { x: i32; }
+struct PublicDto { s: Secret; }
+)");
+        EXPECT_FALSE(parsed.ok());
+        EXPECT_NE(parsed.error.find("cannot reference @internal struct"), std::string::npos);
+    }
+
+    // 4. Field @json("...") without struct @json
+    {
+        auto parsed = parseIdl(R"(
+module demo;
+struct Plain {
+  @json("foo")
+  bar: string;
+}
+)");
+        EXPECT_FALSE(parsed.ok());
+        EXPECT_NE(parsed.error.find("requires enclosing struct 'Plain' to be annotated with @json"),
+                  std::string::npos);
+    }
+
+    // 5. Duplicate JSON key
+    {
+        auto parsed = parseIdl(R"(
+module demo;
+@json
+struct DupKey {
+  @json("same")
+  a: string;
+  @json("same")
+  b: string;
+}
+)");
+        EXPECT_FALSE(parsed.ok());
+        EXPECT_NE(parsed.error.find("duplicate JSON key 'same'"), std::string::npos);
+    }
+}
+
 }  // namespace
 }  // namespace unicxx::idl

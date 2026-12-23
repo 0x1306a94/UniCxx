@@ -1,11 +1,10 @@
 #include "refund_controller.h"
 
+#include "refund/refund_json.h"
 #include "refund/refund_observer.h"
 #include "unicxx/logger/logger.h"
 #include "unicxx/network/http_pipeline.h"
 #include "unicxx/runtime/result.h"
-
-#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <string>
@@ -29,62 +28,43 @@ struct RefundQuotePayload {
     int64_t refundAmountCents = 0;
 };
 
-network::HttpRequest makeJsonPostRequest(const std::string &url, const nlohmann::json &body) {
+template <typename T>
+network::HttpRequest makeJsonPostRequest(const std::string &url, const T &body) {
     network::HttpRequest request;
     request.method = "POST";
     request.url = url;
     request.headers["Content-Type"] = "application/json";
-    request.body = body.dump();
+    request.body = toJsonString(body);
     return request;
 }
 
-Result<nlohmann::json> parseHttpJson(const network::HttpResponse &response) {
+template <typename T>
+Result<T> parseHttpResponseJson(const network::HttpResponse &response) {
     if (!response.isTransportOk()) {
-        return Result<nlohmann::json>::err(BizError{-1, response.transportError});
+        return Result<T>::err(BizError{-1, response.transportError});
     }
     if (!response.isHttpSuccess()) {
-        return Result<nlohmann::json>::err(
+        return Result<T>::err(
             BizError{response.statusCode, "HTTP " + std::to_string(response.statusCode)});
     }
-    auto doc = nlohmann::json::parse(response.body, nullptr, /*allow_exceptions=*/false);
-    if (doc.is_discarded() || !doc.is_object()) {
-        return Result<nlohmann::json>::err(BizError{-2, "Invalid JSON response"});
-    }
-    return Result<nlohmann::json>::ok(std::move(doc));
+    return fromJsonString<T>(response.body);
 }
 
 Result<RefundDetailPayload> parseDetailResponse(const network::HttpResponse &response) {
-    auto docResult = parseHttpJson(response);
-    if (!docResult.isOk()) {
-        return Result<RefundDetailPayload>::err(docResult.error());
+    auto parsed = parseHttpResponseJson<RefundDetailResponse>(response);
+    if (!parsed.isOk()) {
+        return Result<RefundDetailPayload>::err(parsed.error());
     }
-    const auto &doc = docResult.value();
+    auto doc = parsed.takeValue();
     RefundDetailPayload payload;
 
-    if (doc.contains("tickets") && doc["tickets"].is_array() && doc.contains("reasons") &&
-        doc["reasons"].is_array()) {
-        for (const auto &entry : doc["tickets"]) {
-            if (!entry.is_object()) {
-                continue;
-            }
-            RefundTicketItem item;
-            item.ticketId = entry.value("ticket_id", "");
-            item.passengerName = entry.value("passenger_name", "");
-            item.seatLabel = entry.value("seat_label", "");
-            item.paidCents = entry.value("paid_cents", static_cast<int64_t>(0));
-            item.refundable = entry.value("refundable", true);
+    if (doc.tickets.has_value() && doc.reasons.has_value()) {
+        for (auto &item : *doc.tickets) {
             if (!item.ticketId.empty()) {
                 payload.tickets.push_back(std::move(item));
             }
         }
-        for (const auto &entry : doc["reasons"]) {
-            if (!entry.is_object()) {
-                continue;
-            }
-            RefundReasonOption option;
-            option.code = entry.value("code", "");
-            option.label = entry.value("label", "");
-            option.feeRatePercent = entry.value("fee_rate_percent", 0);
+        for (auto &option : *doc.reasons) {
             if (!option.code.empty()) {
                 payload.reasons.push_back(std::move(option));
             }
@@ -92,7 +72,7 @@ Result<RefundDetailPayload> parseDetailResponse(const network::HttpResponse &res
         return Result<RefundDetailPayload>::ok(std::move(payload));
     }
 
-    if (doc.contains("json") && doc["json"].is_object()) {
+    if (doc.json.has_value()) {
         payload.tickets = {
             RefundTicketItem{"TK-001", "张三", "05车 03A · 二等座", 19900, true},
             RefundTicketItem{"TK-002", "李四", "05车 03B · 二等座", 19900, true},
@@ -110,24 +90,20 @@ Result<RefundDetailPayload> parseDetailResponse(const network::HttpResponse &res
 }
 
 Result<RefundQuotePayload> parseQuoteResponse(const network::HttpResponse &response) {
-    auto docResult = parseHttpJson(response);
-    if (!docResult.isOk()) {
-        return Result<RefundQuotePayload>::err(docResult.error());
+    auto parsed = parseHttpResponseJson<RefundQuoteResponse>(response);
+    if (!parsed.isOk()) {
+        return Result<RefundQuotePayload>::err(parsed.error());
     }
-    const auto &doc = docResult.value();
+    const auto &doc = parsed.value();
 
-    if (doc.contains("refund_amount_cents") && doc["refund_amount_cents"].is_number_integer() &&
-        doc.contains("fee_cents") && doc["fee_cents"].is_number_integer()) {
-        RefundQuotePayload payload;
-        payload.feeCents = doc["fee_cents"].get<int64_t>();
-        payload.refundAmountCents = doc["refund_amount_cents"].get<int64_t>();
-        return Result<RefundQuotePayload>::ok(payload);
+    if (doc.refundAmountCents.has_value() && doc.feeCents.has_value()) {
+        return Result<RefundQuotePayload>::ok(
+            RefundQuotePayload{*doc.feeCents, *doc.refundAmountCents});
     }
 
-    if (doc.contains("json") && doc["json"].is_object()) {
-        const auto &echo = doc["json"];
-        const int64_t paidCents = echo.value("paid_cents", static_cast<int64_t>(0));
-        const int32_t feeRate = echo.value("fee_rate_percent", 0);
+    if (doc.json.has_value()) {
+        const int64_t paidCents = doc.json->paidCents;
+        const int32_t feeRate = doc.json->feeRatePercent;
         RefundQuotePayload payload;
         payload.feeCents = (paidCents * feeRate) / 100;
         payload.refundAmountCents = std::max<int64_t>(0, paidCents - payload.feeCents);
@@ -139,27 +115,22 @@ Result<RefundQuotePayload> parseQuoteResponse(const network::HttpResponse &respo
 
 Result<std::string> parseSubmitResponse(const network::HttpResponse &response,
                                         const std::string &orderId) {
-    auto docResult = parseHttpJson(response);
-    if (!docResult.isOk()) {
-        return Result<std::string>::err(docResult.error());
+    auto parsed = parseHttpResponseJson<RefundSubmitResponse>(response);
+    if (!parsed.isOk()) {
+        return Result<std::string>::err(parsed.error());
     }
-    const auto &doc = docResult.value();
+    auto doc = parsed.takeValue();
 
-    if (doc.contains("refund_no") && doc["refund_no"].is_string()) {
-        std::string refundNo = doc["refund_no"].get<std::string>();
-        if (!refundNo.empty()) {
-            return Result<std::string>::ok(std::move(refundNo));
-        }
+    if (doc.refundNo.has_value() && !doc.refundNo->empty()) {
+        return Result<std::string>::ok(std::move(*doc.refundNo));
     }
 
-    if (doc.contains("json") && doc["json"].is_object()) {
+    if (doc.json.has_value()) {
         std::string suffix = "0001";
-        if (doc.contains("headers") && doc["headers"].is_object() &&
-            doc["headers"].contains("X-Amzn-Trace-Id") &&
-            doc["headers"]["X-Amzn-Trace-Id"].is_string()) {
-            const std::string traceId = doc["headers"]["X-Amzn-Trace-Id"].get<std::string>();
-            if (traceId.size() >= 6) {
-                suffix = traceId.substr(traceId.size() - 6);
+        if (doc.headers.has_value()) {
+            if (auto it = doc.headers->find("X-Amzn-Trace-Id");
+                it != doc.headers->end() && it->second.size() >= 6) {
+                suffix = it->second.substr(it->second.size() - 6);
             }
         }
         return Result<std::string>::ok("RF-" + orderId + "-" + suffix);
@@ -232,10 +203,9 @@ Task<void> RefundControllerImpl::loadAsync() {
     recomputeCanSubmitLocked(loading);
     updateState(std::move(loading));
 
-    nlohmann::json body{
-        {"action", "refund_detail"},
-        {"order_id", orderId_},
-    };
+    RefundDetailRequest body;
+    body.action = "refund_detail";
+    body.orderId = orderId_;
     network::HttpResponse response =
         co_await pipeline_->sendAsync(makeJsonPostRequest(kRefundDetailUrl, body), queue());
     if (isDisposed() || !isEpochCurrent(epoch)) {
@@ -292,7 +262,9 @@ void RefundControllerImpl::toggleTicket(const std::string &ticketId) {
         }
 
         auto ticketIt = std::find_if(state.tickets.begin(), state.tickets.end(),
-                                     [&](const RefundTicketItem &t) { return t.ticketId == ticketId; });
+                                     [&](const RefundTicketItem &t) {
+                                         return t.ticketId == ticketId;
+                                     });
         if (ticketIt == state.tickets.end()) {
             return;
         }
@@ -328,7 +300,9 @@ void RefundControllerImpl::selectReason(const std::string &reasonCode) {
         }
         const bool exists =
             std::any_of(state.reasons.begin(), state.reasons.end(),
-                        [&](const RefundReasonOption &r) { return r.code == reasonCode; });
+                        [&](const RefundReasonOption &r) {
+                            return r.code == reasonCode;
+                        });
         if (!exists) {
             return;
         }
@@ -376,14 +350,13 @@ Task<void> RefundControllerImpl::quoteAsync(uint64_t quoteEpoch) {
     recomputeCanSubmitLocked(quoting);
     updateState(std::move(quoting));
 
-    nlohmann::json body{
-        {"action", "refund_quote"},
-        {"order_id", orderId_},
-        {"ticket_ids", currentState().selectedTicketIds},
-        {"reason_code", currentState().selectedReasonCode},
-        {"paid_cents", paidCents},
-        {"fee_rate_percent", feeRatePercent},
-    };
+    RefundQuoteRequest body;
+    body.action = "refund_quote";
+    body.orderId = orderId_;
+    body.ticketIds = currentState().selectedTicketIds;
+    body.reasonCode = currentState().selectedReasonCode;
+    body.paidCents = paidCents;
+    body.feeRatePercent = feeRatePercent;
 
     network::HttpResponse response = co_await pipeline_->sendAsync(
         makeJsonPostRequest(kRefundQuoteUrl, body), queue(), &inFlightQuoteReqId_);
@@ -442,15 +415,14 @@ Task<void> RefundControllerImpl::submitAsync(std::string remark) {
     recomputeCanSubmitLocked(submitting);
     updateState(std::move(submitting));
 
-    nlohmann::json body{
-        {"action", "refund_submit"},
-        {"order_id", orderId_},
-        {"ticket_ids", currentState().selectedTicketIds},
-        {"reason_code", currentState().selectedReasonCode},
-        {"remark", remark},
-        {"refund_amount_cents", *currentState().refundAmountCents},
-        {"fee_cents", currentState().feeCents.value_or(0)},
-    };
+    RefundSubmitRequest body;
+    body.action = "refund_submit";
+    body.orderId = orderId_;
+    body.ticketIds = currentState().selectedTicketIds;
+    body.reasonCode = currentState().selectedReasonCode;
+    body.remark = remark;
+    body.refundAmountCents = *currentState().refundAmountCents;
+    body.feeCents = currentState().feeCents.value_or(0);
 
     network::HttpResponse response =
         co_await pipeline_->sendAsync(makeJsonPostRequest(kRefundSubmitUrl, body), queue());
@@ -490,9 +462,9 @@ void RefundControllerImpl::cancelInFlightQuoteLocked() {
 
 void RefundControllerImpl::recomputeCanSubmitLocked(RefundState &state) const {
     state.canSubmit = state.pageStatus == RefundPageStatus::Ready &&
-                      !state.selectedTicketIds.empty() && !state.selectedReasonCode.empty() &&
-                      !state.isQuoting && state.refundAmountCents.has_value() &&
-                      !state.isSubmitting && !state.submittedRefundNo.has_value();
+        !state.selectedTicketIds.empty() && !state.selectedReasonCode.empty() &&
+        !state.isQuoting && state.refundAmountCents.has_value() &&
+        !state.isSubmitting && !state.submittedRefundNo.has_value();
 }
 
 int64_t RefundControllerImpl::selectedPaidCentsLocked() const {

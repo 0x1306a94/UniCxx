@@ -33,14 +33,23 @@ struct TypeRef {
     SourceLocation location;
 };
 
+struct EnumValueSpec {
+    std::string name;
+    std::string jsonName;
+    SourceLocation location;
+};
+
 struct EnumSpec {
     std::string name;
-    std::vector<std::string> values;
+    std::vector<EnumValueSpec> values;
+    bool json = false;
+    bool internal = false;
     SourceLocation location;
 };
 
 struct FieldSpec {
     std::string name;
+    std::string jsonName;
     TypeRef type;
     SourceLocation location;
 };
@@ -48,6 +57,8 @@ struct FieldSpec {
 struct StructSpec {
     std::string name;
     std::vector<FieldSpec> fields;
+    bool json = false;
+    bool internal = false;
     SourceLocation location;
 };
 
@@ -109,6 +120,10 @@ struct ModuleSpec {
     bool hasStruct(const std::string &name) const;
     bool hasCallback(const std::string &name) const;
     bool hasInterface(const std::string &name) const;
+
+    const EnumSpec *findEnum(const std::string &name) const;
+    const StructSpec *findStruct(const std::string &name) const;
+    bool hasJsonTypes() const;
 };
 
 }  // namespace unicxx::idl

@@ -3,6 +3,7 @@ namespace unicxx::mod::refund;
 objc_prefix UCRefund;
 java_package io.unicxx.refund;
 
+@json
 enum RefundPageStatus {
   IDLE,
   LOADING,
@@ -10,6 +11,7 @@ enum RefundPageStatus {
   LOAD_ERROR,
 }
 
+@json
 struct RefundTicketItem {
   ticket_id: string;
   passenger_name: string;
@@ -18,10 +20,59 @@ struct RefundTicketItem {
   refundable: bool;
 }
 
+@json
 struct RefundReasonOption {
   code: string;
   label: string;
   fee_rate_percent: i32;
+}
+
+@internal @json
+struct RefundDetailRequest {
+  action: string;
+  order_id: string;
+}
+
+@internal @json
+struct RefundDetailResponse {
+  tickets: optional<list<RefundTicketItem>>;
+  reasons: optional<list<RefundReasonOption>>;
+  json: optional<RefundDetailRequest>;
+}
+
+@internal @json
+struct RefundQuoteRequest {
+  action: string;
+  order_id: string;
+  ticket_ids: list<string>;
+  reason_code: string;
+  paid_cents: i64;
+  fee_rate_percent: i32;
+}
+
+@internal @json
+struct RefundQuoteResponse {
+  fee_cents: optional<i64>;
+  refund_amount_cents: optional<i64>;
+  json: optional<RefundQuoteRequest>;
+}
+
+@internal @json
+struct RefundSubmitRequest {
+  action: string;
+  order_id: string;
+  ticket_ids: list<string>;
+  reason_code: string;
+  remark: string;
+  refund_amount_cents: i64;
+  fee_cents: i64;
+}
+
+@internal @json
+struct RefundSubmitResponse {
+  refund_no: optional<string>;
+  json: optional<RefundSubmitRequest>;
+  headers: optional<map<string, string>>;
 }
 
 struct RefundState {

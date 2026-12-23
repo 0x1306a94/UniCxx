@@ -74,6 +74,7 @@ std::string buildCMakeManifest(const std::filesystem::path &outDir,
                                const std::vector<unicxx::idl::ModuleSpec> &modules,
                                const std::vector<unicxx::idl::GeneratedFile> &outputs) {
     std::vector<std::string> cppHeaders;
+    std::vector<std::string> cppSources;
     std::vector<std::string> appleHeaders;
     std::vector<std::string> applePrivateHeaders;
     std::vector<std::string> appleSources;
@@ -96,7 +97,11 @@ std::string buildCMakeManifest(const std::filesystem::path &outDir,
     for (const auto &file : outputs) {
         const std::string abs = (base / file.relativePath).generic_string();
         if (file.relativePath.starts_with("cpp/")) {
-            cppHeaders.push_back(abs);
+            if (file.relativePath.ends_with(".h") || file.relativePath.ends_with(".hpp")) {
+                cppHeaders.push_back(abs);
+            } else {
+                cppSources.push_back(abs);
+            }
         } else if (file.relativePath.starts_with("apple/")) {
             if (file.relativePath.ends_with("Private.h")) {
                 applePrivateHeaders.push_back(abs);
@@ -134,6 +139,7 @@ std::string buildCMakeManifest(const std::filesystem::path &outDir,
     };
 
     emitList("UNICXX_GEN_CPP_HEADERS", cppHeaders);
+    emitList("UNICXX_GEN_CPP_SOURCES", cppSources);
     emitList("UNICXX_GEN_APPLE_HEADERS", appleHeaders);
     emitList("UNICXX_GEN_APPLE_PRIVATE_HEADERS", applePrivateHeaders);
     emitList("UNICXX_GEN_APPLE_SOURCES", appleSources);

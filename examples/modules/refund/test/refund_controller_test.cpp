@@ -1,10 +1,10 @@
 #include "refund_controller.h"
 
+#include "refund/refund_json.h"
 #include "refund/refund_observer.h"
 #include "unicxx/network/http_pipeline.h"
 
 #include <gtest/gtest.h>
-#include <nlohmann/json.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -159,7 +159,9 @@ void flushQueue(const std::shared_ptr<SerialQueue> &queue) {
         cv.notify_all();
     });
     std::unique_lock<std::mutex> lock(mutex);
-    ASSERT_TRUE(cv.wait_for(lock, std::chrono::seconds(2), [&]() { return flushed; }));
+    ASSERT_TRUE(cv.wait_for(lock, std::chrono::seconds(2), [&]() {
+        return flushed;
+    }));
 }
 
 TEST(RefundControllerTest, LoadDetailAutoQuoteToggleAndSubmitFlow) {
@@ -176,14 +178,19 @@ TEST(RefundControllerTest, LoadDetailAutoQuoteToggleAndSubmitFlow) {
             if (req.url.find("refund_detail") != std::string::npos) {
                 resp.body = sampleDetailJson();
             } else if (req.url.find("refund_quote") != std::string::npos) {
-                auto body = nlohmann::json::parse(req.body);
-                int64_t paid = body.at("paid_cents").get<int64_t>();
-                int32_t rate = body.at("fee_rate_percent").get<int32_t>();
+                auto parsed = fromJsonString<RefundQuoteRequest>(req.body);
+                ASSERT_TRUE(parsed.isOk()) << parsed.error().message;
+                int64_t paid = parsed.value().paidCents;
+                int32_t rate = parsed.value().feeRatePercent;
                 int64_t fee = (paid * rate) / 100;
-                resp.body = nlohmann::json{{"fee_cents", fee}, {"refund_amount_cents", paid - fee}}.dump();
+                RefundQuoteResponse quoteResp;
+                quoteResp.feeCents = fee;
+                quoteResp.refundAmountCents = paid - fee;
+                resp.body = toJsonString(quoteResp);
             } else if (req.url.find("refund_submit") != std::string::npos) {
-                auto body = nlohmann::json::parse(req.body);
-                submittedRemark = body.at("remark").get<std::string>();
+                auto parsed = fromJsonString<RefundSubmitRequest>(req.body);
+                ASSERT_TRUE(parsed.isOk()) << parsed.error().message;
+                submittedRemark = parsed.value().remark;
                 resp.body = R"({"refund_no":"RF-ORD99-001"})";
             }
             cb(std::move(resp));
@@ -198,7 +205,7 @@ TEST(RefundControllerTest, LoadDetailAutoQuoteToggleAndSubmitFlow) {
     controller->load();
     ASSERT_TRUE(observer->waitState([](const RefundState &s) {
         return s.pageStatus == RefundPageStatus::Ready && !s.isQuoting &&
-               s.refundAmountCents.has_value();
+            s.refundAmountCents.has_value();
     }));
     EXPECT_EQ(observer->latestState().orderId, "ORD-99");
     EXPECT_EQ(*observer->latestState().feeCents, 2000);
@@ -211,13 +218,13 @@ TEST(RefundControllerTest, LoadDetailAutoQuoteToggleAndSubmitFlow) {
     controller->toggleTicket("TK-2");
     ASSERT_TRUE(observer->waitState([](const RefundState &s) {
         return s.selectedTicketIds.size() == 2 && !s.isQuoting && s.refundAmountCents.has_value() &&
-               *s.refundAmountCents == 27000;
+            *s.refundAmountCents == 27000;
     }));
 
     controller->selectReason("delay");
     ASSERT_TRUE(observer->waitState([](const RefundState &s) {
         return s.selectedReasonCode == "delay" && !s.isQuoting && s.refundAmountCents.has_value() &&
-               *s.refundAmountCents == 30000;
+            *s.refundAmountCents == 30000;
     }));
     EXPECT_EQ(*observer->latestState().feeCents, 0);
 
@@ -386,7 +393,9 @@ TEST(RefundControllerTest, SubmitFailurePreservesFormAndAllowsRetry) {
     controller->subscribe(observer);
 
     controller->load();
-    ASSERT_TRUE(observer->waitState([](const RefundState &s) { return s.canSubmit; }));
+    ASSERT_TRUE(observer->waitState([](const RefundState &s) {
+        return s.canSubmit;
+    }));
 
     controller->toggleTicket("TK-1");
     ASSERT_TRUE(observer->waitState([](const RefundState &s) {
@@ -396,7 +405,9 @@ TEST(RefundControllerTest, SubmitFailurePreservesFormAndAllowsRetry) {
     ASSERT_TRUE(observer->waitToastCount(1));
 
     controller->toggleTicket("TK-1");
-    ASSERT_TRUE(observer->waitState([](const RefundState &s) { return s.canSubmit; }));
+    ASSERT_TRUE(observer->waitState([](const RefundState &s) {
+        return s.canSubmit;
+    }));
 
     controller->submit("retry note");
     ASSERT_TRUE(observer->waitToastCount(2));
@@ -410,6 +421,40 @@ TEST(RefundControllerTest, SubmitFailurePreservesFormAndAllowsRetry) {
     controller.reset();
     flushQueue(queue);
     pool->shutdown();
+}
+
+TEST(RefundJsonTest, GeneratedJsonRoundTripAndExceptionFreeErrorHandling) {
+    // 1. Enum round-trip & invalid enum error
+    EXPECT_EQ(toJsonString(RefundPageStatus::Ready), "\"READY\"");
+    auto statusOk = fromJsonString<RefundPageStatus>("\"LOAD_ERROR\"");
+    ASSERT_TRUE(statusOk.isOk());
+    EXPECT_EQ(statusOk.value(), RefundPageStatus::LoadError);
+    auto statusBad = fromJsonString<RefundPageStatus>("\"UNKNOWN_STATUS\"");
+    EXPECT_TRUE(statusBad.isErr());
+
+    // 2. Nested struct + optional + map round-trip (nullopt omitted on serialize)
+    RefundSubmitResponse original;
+    original.refundNo = "RF-2026-01";
+    original.headers = std::map<std::string, std::string>{{"X-Trace", "abc123"}};
+    const std::string encoded = toJsonString(original);
+    EXPECT_EQ(encoded.find("\"json\""), std::string::npos);
+    auto decoded = fromJsonString<RefundSubmitResponse>(encoded);
+    ASSERT_TRUE(decoded.isOk()) << decoded.error().message;
+    EXPECT_EQ(decoded.value(), original);
+
+    // 3. Lenient decoding: missing / null fields keep C++ defaults
+    auto lenient = fromJsonString<RefundTicketItem>(R"({"ticket_id":"TK-9","paid_cents":null})");
+    ASSERT_TRUE(lenient.isOk()) << lenient.error().message;
+    EXPECT_EQ(lenient.value().ticketId, "TK-9");
+    EXPECT_EQ(lenient.value().passengerName, "");
+    EXPECT_EQ(lenient.value().paidCents, 0);
+    EXPECT_FALSE(lenient.value().refundable);
+
+    // 4. Exception-free error handling under -fno-exceptions
+    EXPECT_TRUE(fromJsonString<RefundTicketItem>("{invalid json").isErr());
+    EXPECT_TRUE(fromJsonString<RefundTicketItem>("[1,2,3]").isErr());
+    EXPECT_TRUE(fromJsonString<RefundTicketItem>(R"({"paid_cents":"not_a_number"})").isErr());
+    EXPECT_TRUE(fromJsonString<RefundReasonOption>(R"({"fee_rate_percent":999999999999})").isErr());
 }
 
 }  // namespace

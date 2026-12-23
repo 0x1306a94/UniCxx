@@ -309,6 +309,7 @@ function(unicxx_add_module)
     unicxx_record_generated_files(
       "${_manifest}"
       ${UNICXX_GEN_CPP_HEADERS}
+      ${UNICXX_GEN_CPP_SOURCES}
       ${UNICXX_GEN_APPLE_HEADERS}
       ${UNICXX_GEN_APPLE_PRIVATE_HEADERS}
       ${UNICXX_GEN_APPLE_SOURCES}
@@ -318,7 +319,7 @@ function(unicxx_add_module)
       ${UNICXX_GEN_HARMONY_SOURCES}
       ${UNICXX_GEN_HARMONY_DTS}
     )
-    list(APPEND _gen_files ${UNICXX_GEN_CPP_HEADERS})
+    list(APPEND _gen_files ${UNICXX_GEN_CPP_HEADERS} ${UNICXX_GEN_CPP_SOURCES})
     if(ANDROID)
       list(APPEND _gen_files ${UNICXX_GEN_ANDROID_SOURCES})
     elseif(OHOS)
@@ -388,6 +389,9 @@ function(unicxx_add_module)
       ${MOD_DEPS}
       ${_platform_libs}
   )
+  if(UNICXX_GEN_CPP_SOURCES AND TARGET nlohmann_json::nlohmann_json)
+    target_link_libraries(${_lib_target} PRIVATE nlohmann_json::nlohmann_json)
+  endif()
   target_compile_features(${_lib_target} PUBLIC cxx_std_20)
   if(NOT MSVC)
     target_compile_options(${_lib_target} PRIVATE

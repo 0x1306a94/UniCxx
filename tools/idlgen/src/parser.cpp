@@ -41,11 +41,44 @@ bool ModuleSpec::hasInterface(const std::string &name) const {
     return false;
 }
 
+const EnumSpec *ModuleSpec::findEnum(const std::string &name) const {
+    for (const auto &item : enums) {
+        if (item.name == name) {
+            return &item;
+        }
+    }
+    return nullptr;
+}
+
+const StructSpec *ModuleSpec::findStruct(const std::string &name) const {
+    for (const auto &item : structs) {
+        if (item.name == name) {
+            return &item;
+        }
+    }
+    return nullptr;
+}
+
+bool ModuleSpec::hasJsonTypes() const {
+    for (const auto &item : enums) {
+        if (item.json) {
+            return true;
+        }
+    }
+    for (const auto &item : structs) {
+        if (item.json) {
+            return true;
+        }
+    }
+    return false;
+}
+
 namespace {
 
 enum class TokenKind {
     EndOfFile,
     Identifier,
+    StringLiteral,
     LBrace,
     RBrace,
     LParen,
@@ -95,6 +128,61 @@ class Lexer {
                     ident.push_back(advance());
                 }
                 tokens.push_back({TokenKind::Identifier, std::move(ident), loc});
+                continue;
+            }
+
+            if (ch == '"') {
+                advance();  // opening '"'
+                std::string value;
+                bool closed = false;
+                while (!eof()) {
+                    char next = advance();
+                    if (next == '"') {
+                        closed = true;
+                        break;
+                    }
+                    if (next == '\n' || next == '\r') {
+                        error = formatError(loc, "unterminated string literal");
+                        return {};
+                    }
+                    if (next == '\\') {
+                        if (eof()) {
+                            error = formatError(loc, "unterminated escape sequence in string literal");
+                            return {};
+                        }
+                        char escaped = advance();
+                        switch (escaped) {
+                            case '"':
+                                value.push_back('"');
+                                break;
+                            case '\\':
+                                value.push_back('\\');
+                                break;
+                            case '/':
+                                value.push_back('/');
+                                break;
+                            case 'n':
+                                value.push_back('\n');
+                                break;
+                            case 'r':
+                                value.push_back('\r');
+                                break;
+                            case 't':
+                                value.push_back('\t');
+                                break;
+                            default:
+                                error = formatError(loc, std::string("unsupported escape '\\") + escaped + "'");
+                                return {};
+                        }
+                        continue;
+                    }
+                    value.push_back(next);
+                }
+                if (!closed) {
+                    error = formatError(loc, "unterminated string literal");
+                    return {};
+                }
+                tokens.push_back({TokenKind::StringLiteral, std::move(value), loc});
                 continue;
             }
 
@@ -233,9 +321,23 @@ class Parser {
         : tokens_(std::move(tokens)) {
     }
 
+    struct DeclAnnotations {
+        bool json = false;
+        bool internal = false;
+        bool any() const {
+            return json || internal;
+        }
+    };
+
     ParseResult parse() {
         ParseResult result;
         while (!check(TokenKind::EndOfFile)) {
+            SourceLocation declStartLoc = current().location;
+            DeclAnnotations annotations;
+            if (!parseDeclAnnotations(annotations, result.error)) {
+                return result;
+            }
+
             if (!check(TokenKind::Identifier)) {
                 result.error = formatError(current().location,
                                            "expected top-level declaration, got '" + current().text + "'");
@@ -243,33 +345,40 @@ class Parser {
             }
 
             const std::string &keyword = current().text;
-            if (keyword == "module") {
-                if (!parseModuleDirective(result))
-                    return result;
-            } else if (keyword == "namespace") {
-                if (!parseNamespaceDirective(result))
-                    return result;
-            } else if (keyword == "objc_prefix") {
-                if (!parseObjcPrefixDirective(result))
-                    return result;
-            } else if (keyword == "java_package") {
-                if (!parseJavaPackageDirective(result))
-                    return result;
-            } else if (keyword == "enum") {
-                if (!parseEnum(result))
+            if (keyword == "enum") {
+                if (!parseEnum(annotations, result))
                     return result;
             } else if (keyword == "struct") {
-                if (!parseStruct(result))
-                    return result;
-            } else if (keyword == "callback") {
-                if (!parseCallback(result))
-                    return result;
-            } else if (keyword == "interface") {
-                if (!parseInterface(result))
+                if (!parseStruct(annotations, result))
                     return result;
             } else {
-                result.error = formatError(current().location, "unknown top-level keyword '" + keyword + "'");
-                return result;
+                if (annotations.any()) {
+                    result.error = formatError(declStartLoc,
+                                               "annotations @json/@internal are only allowed on enum or struct");
+                    return result;
+                }
+                if (keyword == "module") {
+                    if (!parseModuleDirective(result))
+                        return result;
+                } else if (keyword == "namespace") {
+                    if (!parseNamespaceDirective(result))
+                        return result;
+                } else if (keyword == "objc_prefix") {
+                    if (!parseObjcPrefixDirective(result))
+                        return result;
+                } else if (keyword == "java_package") {
+                    if (!parseJavaPackageDirective(result))
+                        return result;
+                } else if (keyword == "callback") {
+                    if (!parseCallback(result))
+                        return result;
+                } else if (keyword == "interface") {
+                    if (!parseInterface(result))
+                        return result;
+                } else {
+                    result.error = formatError(current().location, "unknown top-level keyword '" + keyword + "'");
+                    return result;
+                }
             }
         }
 
@@ -362,9 +471,88 @@ class Parser {
         return consume(TokenKind::Semicolon, "';'", result.error);
     }
 
-    bool parseEnum(ParseResult &result) {
+    bool consumeStringLiteral(std::string &out, const char *expected, std::string &error) {
+        if (!check(TokenKind::StringLiteral)) {
+            error = formatError(current().location,
+                                std::string("expected ") + expected + ", got '" + current().text + "'");
+            return false;
+        }
+        out = current().text;
+        advance();
+        return true;
+    }
+
+    bool parseDeclAnnotations(DeclAnnotations &annotations, std::string &error) {
+        while (check(TokenKind::At)) {
+            SourceLocation atLoc = current().location;
+            advance();
+            std::string name;
+            if (!consumeIdentifier(name, "annotation name", error)) {
+                return false;
+            }
+            if (name == "json") {
+                if (annotations.json) {
+                    error = formatError(atLoc, "duplicate annotation '@json'");
+                    return false;
+                }
+                if (check(TokenKind::LParen)) {
+                    error = formatError(current().location, "top-level '@json' does not accept arguments");
+                    return false;
+                }
+                annotations.json = true;
+            } else if (name == "internal") {
+                if (annotations.internal) {
+                    error = formatError(atLoc, "duplicate annotation '@internal'");
+                    return false;
+                }
+                if (check(TokenKind::LParen)) {
+                    error = formatError(current().location, "top-level '@internal' does not accept arguments");
+                    return false;
+                }
+                annotations.internal = true;
+            } else {
+                error = formatError(atLoc, "unknown declaration annotation '@" + name + "' (expected @json or @internal)");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool parseMemberJsonName(std::string &jsonName, std::string &error) {
+        if (!check(TokenKind::At)) {
+            return true;
+        }
+        SourceLocation atLoc = current().location;
+        advance();
+        std::string name;
+        if (!consumeIdentifier(name, "member annotation", error)) {
+            return false;
+        }
+        if (name != "json") {
+            error = formatError(atLoc, "unknown member annotation '@" + name + "' (expected @json(\"...\"))");
+            return false;
+        }
+        if (!consume(TokenKind::LParen, "'('", error)) {
+            return false;
+        }
+        if (!consumeStringLiteral(jsonName, "string literal", error)) {
+            return false;
+        }
+        if (jsonName.empty()) {
+            error = formatError(atLoc, "@json name cannot be empty");
+            return false;
+        }
+        if (!consume(TokenKind::RParen, "')'", error)) {
+            return false;
+        }
+        return true;
+    }
+
+    bool parseEnum(const DeclAnnotations &annotations, ParseResult &result) {
         EnumSpec spec;
         spec.location = current().location;
+        spec.json = annotations.json;
+        spec.internal = annotations.internal;
         advance();  // 'enum'
         if (!consumeIdentifier(spec.name, "enum name", result.error))
             return false;
@@ -372,8 +560,11 @@ class Parser {
             return false;
 
         while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
-            std::string value;
-            if (!consumeIdentifier(value, "enum value", result.error))
+            EnumValueSpec value;
+            value.location = current().location;
+            if (!parseMemberJsonName(value.jsonName, result.error))
+                return false;
+            if (!consumeIdentifier(value.name, "enum value", result.error))
                 return false;
             spec.values.push_back(std::move(value));
             if (check(TokenKind::Comma)) {
@@ -393,9 +584,11 @@ class Parser {
         return true;
     }
 
-    bool parseStruct(ParseResult &result) {
+    bool parseStruct(const DeclAnnotations &annotations, ParseResult &result) {
         StructSpec spec;
         spec.location = current().location;
+        spec.json = annotations.json;
+        spec.internal = annotations.internal;
         advance();  // 'struct'
         if (!consumeIdentifier(spec.name, "struct name", result.error))
             return false;
@@ -405,6 +598,8 @@ class Parser {
         while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
             FieldSpec field;
             field.location = current().location;
+            if (!parseMemberJsonName(field.jsonName, result.error))
+                return false;
             if (!consumeIdentifier(field.name, "field name", result.error))
                 return false;
             if (!consume(TokenKind::Colon, "':'", result.error))
@@ -632,7 +827,10 @@ class Parser {
     size_t pos_ = 0;
 };
 
-std::string validateType(const ModuleSpec &module, const TypeRef &type, bool allowCallback) {
+std::string validateType(const ModuleSpec &module,
+                         const TypeRef &type,
+                         bool allowCallback,
+                         bool allowInternal) {
     switch (type.kind) {
         case TypeRef::Kind::Void:
         case TypeRef::Kind::Bool:
@@ -647,7 +845,7 @@ std::string validateType(const ModuleSpec &module, const TypeRef &type, bool all
             if (type.typeArgs.size() != 1) {
                 return formatError(type.location, "container expects exactly 1 type argument");
             }
-            return validateType(module, type.typeArgs[0], false);
+            return validateType(module, type.typeArgs[0], false, allowInternal);
         case TypeRef::Kind::Map:
             if (type.typeArgs.size() != 2) {
                 return formatError(type.location, "map expects exactly 2 type arguments");
@@ -655,9 +853,22 @@ std::string validateType(const ModuleSpec &module, const TypeRef &type, bool all
             if (type.typeArgs[0].kind != TypeRef::Kind::String) {
                 return formatError(type.typeArgs[0].location, "map key type must be 'string'");
             }
-            return validateType(module, type.typeArgs[1], false);
+            return validateType(module, type.typeArgs[1], false, allowInternal);
         case TypeRef::Kind::Named:
-            if (module.hasEnum(type.name) || module.hasStruct(type.name)) {
+            if (const auto *e = module.findEnum(type.name)) {
+                if (!allowInternal && e->internal) {
+                    return formatError(type.location,
+                                       "non-internal declaration cannot reference @internal enum '" +
+                                           type.name + "'");
+                }
+                return {};
+            }
+            if (const auto *s = module.findStruct(type.name)) {
+                if (!allowInternal && s->internal) {
+                    return formatError(type.location,
+                                       "non-internal declaration cannot reference @internal struct '" +
+                                           type.name + "'");
+                }
                 return {};
             }
             if (allowCallback && module.hasCallback(type.name)) {
@@ -668,6 +879,47 @@ std::string validateType(const ModuleSpec &module, const TypeRef &type, bool all
                                    "callback type '" + type.name + "' can only be used as interface parameter");
             }
             return formatError(type.location, "unknown type '" + type.name + "'");
+    }
+    return {};
+}
+
+std::string validateJsonType(const ModuleSpec &module,
+                             const TypeRef &type,
+                             const std::string &ownerStruct) {
+    switch (type.kind) {
+        case TypeRef::Kind::Void:
+        case TypeRef::Kind::Bool:
+        case TypeRef::Kind::I32:
+        case TypeRef::Kind::I64:
+        case TypeRef::Kind::F64:
+        case TypeRef::Kind::String:
+            return {};
+        case TypeRef::Kind::Bytes:
+            return formatError(type.location,
+                               "bytes type is not supported in @json struct '" + ownerStruct + "'");
+        case TypeRef::Kind::List:
+        case TypeRef::Kind::Optional:
+            return validateJsonType(module, type.typeArgs[0], ownerStruct);
+        case TypeRef::Kind::Map:
+            return validateJsonType(module, type.typeArgs[1], ownerStruct);
+        case TypeRef::Kind::Named:
+            if (const auto *e = module.findEnum(type.name)) {
+                if (!e->json) {
+                    return formatError(type.location,
+                                       "enum '" + type.name + "' referenced by @json struct '" +
+                                           ownerStruct + "' must also be annotated with @json");
+                }
+                return {};
+            }
+            if (const auto *s = module.findStruct(type.name)) {
+                if (!s->json) {
+                    return formatError(type.location,
+                                       "struct '" + type.name + "' referenced by @json struct '" +
+                                           ownerStruct + "' must also be annotated with @json");
+                }
+                return {};
+            }
+            return {};
     }
     return {};
 }
@@ -706,9 +958,22 @@ std::string validateModule(const ModuleSpec &module) {
             return formatError(e.location, "enum '" + e.name + "' must declare at least one value");
         }
         std::unordered_set<std::string> values;
+        std::unordered_set<std::string> jsonValues;
         for (const auto &v : e.values) {
-            if (!values.insert(v).second) {
-                return formatError(e.location, "duplicate enum value '" + v + "' in '" + e.name + "'");
+            if (!values.insert(v.name).second) {
+                return formatError(v.location, "duplicate enum value '" + v.name + "' in '" + e.name + "'");
+            }
+            if (!e.json && !v.jsonName.empty()) {
+                return formatError(v.location,
+                                   "enum value '@json' requires enclosing enum '" + e.name +
+                                       "' to be annotated with @json");
+            }
+            if (e.json) {
+                const std::string &key = v.jsonName.empty() ? v.name : v.jsonName;
+                if (!jsonValues.insert(key).second) {
+                    return formatError(v.location,
+                                       "duplicate JSON enum value '" + key + "' in '" + e.name + "'");
+                }
             }
         }
     }
@@ -728,19 +993,34 @@ std::string validateModule(const ModuleSpec &module) {
 
     for (const auto &s : module.structs) {
         std::unordered_set<std::string> fieldNames;
+        std::unordered_set<std::string> jsonKeys;
         for (const auto &f : s.fields) {
             if (!fieldNames.insert(f.name).second) {
                 return formatError(f.location, "duplicate field '" + f.name + "' in struct '" + s.name + "'");
             }
-            if (auto err = validateType(module, f.type, false); !err.empty())
+            if (!s.json && !f.jsonName.empty()) {
+                return formatError(f.location,
+                                   "field '@json' requires enclosing struct '" + s.name +
+                                       "' to be annotated with @json");
+            }
+            if (auto err = validateType(module, f.type, false, s.internal); !err.empty())
                 return err;
+            if (s.json) {
+                const std::string &key = f.jsonName.empty() ? f.name : f.jsonName;
+                if (!jsonKeys.insert(key).second) {
+                    return formatError(f.location,
+                                       "duplicate JSON key '" + key + "' in struct '" + s.name + "'");
+                }
+                if (auto err = validateJsonType(module, f.type, s.name); !err.empty())
+                    return err;
+            }
         }
     }
 
     for (const auto &c : module.callbacks) {
         for (const auto &m : c.methods) {
             for (const auto &p : m.params) {
-                if (auto err = validateType(module, p.type, false); !err.empty())
+                if (auto err = validateType(module, p.type, false, false); !err.empty())
                     return err;
             }
         }
@@ -749,16 +1029,16 @@ std::string validateModule(const ModuleSpec &module) {
     for (const auto &i : module.interfaces) {
         if (i.init.has_value()) {
             for (const auto &p : i.init->params) {
-                if (auto err = validateType(module, p.type, true); !err.empty())
+                if (auto err = validateType(module, p.type, true, false); !err.empty())
                     return err;
             }
         }
         for (const auto &m : i.methods) {
             for (const auto &p : m.params) {
-                if (auto err = validateType(module, p.type, true); !err.empty())
+                if (auto err = validateType(module, p.type, true, false); !err.empty())
                     return err;
             }
-            if (auto err = validateType(module, m.returnType, false); !err.empty())
+            if (auto err = validateType(module, m.returnType, false, false); !err.empty())
                 return err;
         }
     }
