@@ -6,4 +6,5 @@
 /.test
 /log.txt
 build-profile.json5
+.unicxx_harmony_manifest.txt
 /src/main/cpp/types/libunicxx/generated

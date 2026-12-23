@@ -79,3 +79,5 @@ else()
     add_subdirectory(targets/apple)
   endif()
 endif()
+
+unicxx_sync_generated_manifest()

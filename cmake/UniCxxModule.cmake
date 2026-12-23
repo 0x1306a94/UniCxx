@@ -306,6 +306,18 @@ function(unicxx_add_module)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_idl_file}")
 
     include("${_manifest}")
+    unicxx_record_generated_files(
+      "${_manifest}"
+      ${UNICXX_GEN_CPP_HEADERS}
+      ${UNICXX_GEN_APPLE_HEADERS}
+      ${UNICXX_GEN_APPLE_PRIVATE_HEADERS}
+      ${UNICXX_GEN_APPLE_SOURCES}
+      ${UNICXX_GEN_ANDROID_SOURCES}
+      ${UNICXX_GEN_ANDROID_KOTLIN}
+      ${UNICXX_GEN_HARMONY_HEADERS}
+      ${UNICXX_GEN_HARMONY_SOURCES}
+      ${UNICXX_GEN_HARMONY_DTS}
+    )
     list(APPEND _gen_files ${UNICXX_GEN_CPP_HEADERS})
     if(ANDROID)
       list(APPEND _gen_files ${UNICXX_GEN_ANDROID_SOURCES})
@@ -404,6 +416,84 @@ function(unicxx_add_module)
       endif()
       add_test(NAME ${_test_target} COMMAND ${_test_target})
     endif()
+  endif()
+endfunction()
+
+function(unicxx_record_generated_files)
+  foreach(_f IN LISTS ARGN)
+    if(NOT _f STREQUAL "")
+      set_property(GLOBAL APPEND PROPERTY UNICXX_RECORDED_GENERATED_FILES "${_f}")
+    endif()
+  endforeach()
+endfunction()
+
+# Compares previously recorded generated files against the current configure pass, deleting only
+# files that are no longer generated (and pruning empty parent directories) so unchanged files
+# preserve their timestamps for fast incremental builds.
+function(unicxx_sync_generated_manifest)
+  set(_gen_root "${CMAKE_BINARY_DIR}/generated")
+  set(_record_file "${_gen_root}/.unicxx_generated_manifest.txt")
+
+  get_property(_current GLOBAL PROPERTY UNICXX_RECORDED_GENERATED_FILES)
+  if(_current)
+    list(REMOVE_DUPLICATES _current)
+    list(SORT _current)
+  else()
+    set(_current "")
+  endif()
+
+  set(_apple_stale FALSE)
+  if(EXISTS "${_record_file}")
+    file(STRINGS "${_record_file}" _previous)
+    foreach(_old IN LISTS _previous)
+      if(_old STREQUAL "")
+        continue()
+      endif()
+      list(FIND _current "${_old}" _idx)
+      if(_idx EQUAL -1)
+        if(EXISTS "${_old}")
+          file(REMOVE "${_old}")
+        endif()
+        string(FIND "${_old}" "${_gen_root}/apple/" _apple_pos)
+        if(NOT _apple_pos EQUAL -1)
+          set(_apple_stale TRUE)
+        endif()
+        get_filename_component(_dir "${_old}" DIRECTORY)
+        while(_dir AND NOT _dir STREQUAL "${_gen_root}" AND EXISTS "${_dir}")
+          file(GLOB _children "${_dir}/*")
+          if(_children)
+            break()
+          endif()
+          file(REMOVE_RECURSE "${_dir}")
+          get_filename_component(_parent "${_dir}" DIRECTORY)
+          if(_parent STREQUAL "${_dir}")
+            break()
+          endif()
+          set(_dir "${_parent}")
+        endwhile()
+      endif()
+    endforeach()
+  endif()
+
+  if(_apple_stale)
+    foreach(_fw_dir
+      "${CMAKE_BINARY_DIR}/targets/apple/UniCxx.framework"
+      "${CMAKE_BINARY_DIR}/targets/apple/Debug/UniCxx.framework"
+      "${CMAKE_BINARY_DIR}/targets/apple/Release/UniCxx.framework"
+    )
+      if(EXISTS "${_fw_dir}")
+        file(REMOVE_RECURSE "${_fw_dir}")
+      endif()
+    endforeach()
+  endif()
+
+  if(_current OR EXISTS "${_record_file}")
+    file(MAKE_DIRECTORY "${_gen_root}")
+    string(JOIN "\n" _content ${_current})
+    if(NOT _content STREQUAL "")
+      string(APPEND _content "\n")
+    endif()
+    _unicxx_write_file_if_changed("${_record_file}" "${_content}")
   endif()
 endfunction()
 
@@ -555,7 +645,7 @@ function(unicxx_generate_registry)
     string(APPEND _code "  return true;\n}\n\n}  // namespace unicxx::registry\n")
   endif()
 
-  file(WRITE "${REG_OUTPUT}" "${_code}")
+  _unicxx_write_file_if_changed("${REG_OUTPUT}" "${_code}")
 endfunction()
 
 function(unicxx_configure_shared_target)

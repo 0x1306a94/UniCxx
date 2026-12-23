@@ -7,7 +7,7 @@
 1. **只共享非 UI 业务逻辑**：UI、导航与系统控件 100% 保留 Android / iOS / HarmonyOS 原生实现。
 2. **极简底座 + 插拔模块**：`framework/` 仅保留运行时基础能力；官方能力作为独立模块放在 `modules/`，业务模块可放在任意外部目录并通过 `UNICXX_MODULE_DIRS` 自动集成。
 3. **平台目录自动装配（无平台宏污染）**：各平台专属实现放在 `src/platform/{apple,android,harmony,linux,windows}/`，CMake 按目标平台自动选取加入编译源，并在 Xcode / IDE 工程中完整保留头文件目录树。
-4. **C++20 无异常协程异步模型**：通过轻量级 `Task<T>`、`CallbackAwaiter`、`switchTo` 与 `BaseStore::launch` 消除回调嵌套，配合 `ThreadPool::shared()`、`IMainDispatcher::current()`、`defaultLogger()`、`defaultHttpPipeline()` 共享进程级基础设施。
+4. **C++20 无异常协程与自动生命周期**：通过轻量级 `Task<T>`、`CallbackAwaiter`、`switchTo` 与 `StateController::launch` 消除回调嵌套；外层句柄释放即自动触发 `onDispose()` 取消在途请求与断开回调（Apple ARC 零手动释放，HarmonyOS / Android 由 `idlgen` 自动生成 `dispose()` / `AutoCloseable.close()`，业务 IDL 无需手写 `destroy()`），并配合 `ThreadPool::shared()`、`IMainDispatcher::current()`、`defaultLogger()`、`defaultHttpPipeline()` 共享进程级基础设施。
 5. **对内 / 对外模块统一机制**：模块可仅对内暴露 C++ API（不写 IDL），也可放置 `idl/<name>.unicxx` 自动生成 C++ / Android / Apple / Harmony 四端胶水（支持默认 `init` 与 IDL 自定义 `init(...)`）。
 6. **单产物防冲突**：
    - **Apple**：动态库 `UniCxx.framework`（按模块分目录的 Headers、`module.modulemap`、`Info.plist`、`-exported_symbols_list` 仅导出 `UC*` ObjC 类）。
@@ -24,13 +24,13 @@ UniCxx/
 ├── tools/
 │   ├── idlgen/                      # C++20 Host IDL 编译器（unicxx-idlgen）
 │   └── scripts/prepare_harmony.sh   # 鸿蒙 ArkTS 声明/胶水与 build-profile.json5 原地生成脚本
-├── framework/                       # 运行时底座（Result、ThreadPool/SerialQueue、Task<T> 协程、BaseStore、EventBus、IMainDispatcher）
+├── framework/                       # 运行时底座（Result、ThreadPool/SerialQueue、Task<T> 协程、StateController、EventBus、IMainDispatcher）
 ├── modules/                         # 框架自带官方能力模块
 │   ├── logger/                      # ILogger + defaultLogger() + 五平台原生实现
 │   ├── storage/                     # ISecureStorage 抽象与内存实现
 │   └── network/                     # IHttpEngine + HttpPipeline(send/sendAsync) + IHttpInterceptor + defaultHttpPipeline() + Apple(NSURLSession) / Harmony(RCP) 实现
 ├── examples/modules/                # 外部业务模块目录示例
-│   └── demo/                        # 协程请求 https://httpbin.org/uuid 的极简示例（含 idl/demo.unicxx）
+│   └── refund/                      # 退票申请页完整示例（详情加载、联动试算防竞态、提交与一次性事件回调）
 ├── targets/                         # android / apple / harmony / host 产物聚合入口
 └── harmony_shell/                   # DevEco Studio 鸿蒙壳工程（libunicxx HAR + entry 示例页）
 ```

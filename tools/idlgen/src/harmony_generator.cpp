@@ -181,6 +181,7 @@ void emitModuleDtsNamespace(std::ostringstream &out, const ModuleSpec &module) {
     for (const auto &iface : module.interfaces) {
         const std::vector<ParamSpec> emptyParams;
         const auto &initParams = iface.init.has_value() ? iface.init->params : emptyParams;
+        bool hasDispose = false;
 
         out << "    export class " << iface.name << " {\n";
         out << "      constructor(";
@@ -191,13 +192,20 @@ void emitModuleDtsNamespace(std::ostringstream &out, const ModuleSpec &module) {
         }
         out << ");\n";
         for (const auto &m : iface.methods) {
-            out << "      " << toCamelCase(m.name) << "(";
+            const std::string methodName = toCamelCase(m.name);
+            if (methodName == "dispose") {
+                hasDispose = true;
+            }
+            out << "      " << methodName << "(";
             for (size_t i = 0; i < m.params.size(); ++i) {
                 if (i > 0)
                     out << ", ";
                 out << toCamelCase(m.params[i].name) << ": " << tsType(m.params[i].type);
             }
             out << "): " << tsType(m.returnType) << ";\n";
+        }
+        if (!hasDispose) {
+            out << "      dispose(): void;\n";
         }
         out << "    }\n\n";
     }
@@ -357,10 +365,25 @@ class HarmonyGenerator final : public ICodeGenerator {
                     }
                 }
                 out << "#include \"unicxx/platform/harmony/harmony_napi_helper.h\"\n\n";
+                out << "#include <atomic>\n";
                 out << "#include <memory>\n";
                 out << "#include <utility>\n\n";
                 out << "namespace " << ns << "::napi {\n";
                 out << "namespace {\n\n";
+
+                out << "struct ObserverRefBox {\n";
+                out << "  napi_ref ref = nullptr;\n";
+                out << "  std::atomic<int> tsfnCount{0};\n";
+                out << "};\n\n";
+                out << "void FinalizeObserverRef(napi_env env, void* finalizeData, void* /*hint*/) {\n";
+                out << "  auto* box = static_cast<ObserverRefBox*>(finalizeData);\n";
+                out << "  if (box != nullptr && box->tsfnCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {\n";
+                out << "    if (env != nullptr && box->ref != nullptr) {\n";
+                out << "      napi_delete_reference(env, box->ref);\n";
+                out << "    }\n";
+                out << "    delete box;\n";
+                out << "  }\n";
+                out << "}\n\n";
 
                 for (const auto &m : cb.methods) {
                     const std::string methodPascal = toPascalCase(m.name);
@@ -377,8 +400,9 @@ class HarmonyGenerator final : public ICodeGenerator {
                         << "static_cast<" << cb.name << methodPascal << "Payload*>(data));\n";
                     out << "  if (env == nullptr || jsCallback == nullptr) return;\n";
                     out << "  napi_value receiver = nullptr;\n";
-                    out << "  if (context != nullptr) {\n";
-                    out << "    napi_get_reference_value(env, static_cast<napi_ref>(context), &receiver);\n";
+                    out << "  auto* box = static_cast<ObserverRefBox*>(context);\n";
+                    out << "  if (box != nullptr && box->ref != nullptr) {\n";
+                    out << "    napi_get_reference_value(env, box->ref, &receiver);\n";
                     out << "  }\n";
                     out << "  if (receiver == nullptr) {\n";
                     out << "    napi_get_undefined(env, &receiver);\n";
@@ -404,7 +428,8 @@ class HarmonyGenerator final : public ICodeGenerator {
                 out << " public:\n";
                 out << "  Napi" << cb.name << "Adapter(napi_env env, napi_value jsObserver) {\n";
                 out << "    if (env == nullptr || jsObserver == nullptr) return;\n";
-                out << "    napi_create_reference(env, jsObserver, 1, &observerRef_);\n";
+                out << "    auto* refBox = new ObserverRefBox{};\n";
+                out << "    napi_create_reference(env, jsObserver, 1, &refBox->ref);\n";
                 for (const auto &m : cb.methods) {
                     const std::string methodName = toCamelCase(m.name);
                     const std::string methodPascal = toPascalCase(m.name);
@@ -416,17 +441,26 @@ class HarmonyGenerator final : public ICodeGenerator {
                     out << "        if (napi_typeof(env, fn, &type) == napi_ok && type == napi_function) {\n";
                     out << "          napi_value resName = unicxx::bridge::toNapi(env, std::string(\""
                         << cb.name << "." << methodName << "\"));\n";
+                    out << "          refBox->tsfnCount.fetch_add(1, std::memory_order_relaxed);\n";
                     out << "          napi_threadsafe_function tsfn = nullptr;\n";
                     out << "          if (napi_create_threadsafe_function(env, fn, nullptr, resName, 0, 1, "
-                           "nullptr, nullptr, observerRef_, &CallJs_"
+                           "refBox, &FinalizeObserverRef, refBox, &CallJs_"
                         << cb.name << "_" << methodPascal << ", &tsfn) == napi_ok) {\n";
                     out << "            tsfn_" << methodName
                         << "_ = unicxx::bridge::NapiThreadSafeCallback(tsfn);\n";
+                    out << "          } else {\n";
+                    out << "            refBox->tsfnCount.fetch_sub(1, std::memory_order_relaxed);\n";
                     out << "          }\n";
                     out << "        }\n";
                     out << "      }\n";
                     out << "    }\n";
                 }
+                out << "    if (refBox->tsfnCount.load(std::memory_order_relaxed) == 0) {\n";
+                out << "      if (refBox->ref != nullptr) {\n";
+                out << "        napi_delete_reference(env, refBox->ref);\n";
+                out << "      }\n";
+                out << "      delete refBox;\n";
+                out << "    }\n";
                 out << "  }\n\n";
 
                 out << "  ~Napi" << cb.name << "Adapter() override {\n";
@@ -460,7 +494,6 @@ class HarmonyGenerator final : public ICodeGenerator {
                 }
 
                 out << " private:\n";
-                out << "  napi_ref observerRef_ = nullptr;\n";
                 for (const auto &m : cb.methods) {
                     out << "  unicxx::bridge::NapiThreadSafeCallback tsfn_" << toCamelCase(m.name)
                         << "_;\n";
@@ -496,14 +529,7 @@ class HarmonyGenerator final : public ICodeGenerator {
                 out << "void Finalize" << iface.name
                     << "(napi_env /*env*/, void* nativeData, void* /*hint*/) {\n";
                 out << "  auto* holder = static_cast<NativePtr*>(nativeData);\n";
-                out << "  if (holder != nullptr) {\n";
-                for (const auto &m : iface.methods) {
-                    if (toCamelCase(m.name) == "destroy" && m.params.empty()) {
-                        out << "    if (*holder) (*holder)->destroy();\n";
-                    }
-                }
-                out << "    delete holder;\n";
-                out << "  }\n";
+                out << "  delete holder;\n";
                 out << "}\n\n";
 
                 out << "napi_value Constructor(napi_env env, napi_callback_info info) {\n";
@@ -575,6 +601,26 @@ class HarmonyGenerator final : public ICodeGenerator {
                     out << "}\n\n";
                 }
 
+                bool hasDisposeMethod = false;
+                for (const auto &m : iface.methods) {
+                    if (toCamelCase(m.name) == "dispose") {
+                        hasDisposeMethod = true;
+                        break;
+                    }
+                }
+                if (!hasDisposeMethod) {
+                    out << "napi_value Method_Dispose(napi_env env, napi_callback_info info) {\n";
+                    out << "  napi_value jsThis = nullptr;\n";
+                    out << "  napi_get_cb_info(env, info, nullptr, nullptr, &jsThis, nullptr);\n";
+                    out << "  NativePtr* holder = nullptr;\n";
+                    out << "  if (napi_unwrap(env, jsThis, reinterpret_cast<void**>(&holder)) == napi_ok && "
+                           "holder != nullptr) {\n";
+                    out << "    holder->reset();\n";
+                    out << "  }\n";
+                    out << "  return nullptr;\n";
+                    out << "}\n\n";
+                }
+
                 out << "}  // namespace\n\n";
                 out << "napi_value Bind" << iface.name << "(napi_env env, napi_value moduleExports) {\n";
                 out << "  napi_property_descriptor props[] = {\n";
@@ -583,10 +629,15 @@ class HarmonyGenerator final : public ICodeGenerator {
                         << "\", nullptr, &Method_" << toPascalCase(m.name)
                         << ", nullptr, nullptr, nullptr, napi_default, nullptr},\n";
                 }
+                if (!hasDisposeMethod) {
+                    out << "    {\"dispose\", nullptr, &Method_Dispose, nullptr, nullptr, nullptr, "
+                           "napi_default, nullptr},\n";
+                }
+                const size_t propCount = iface.methods.size() + (hasDisposeMethod ? 0 : 1);
                 out << "  };\n";
                 out << "  napi_value ctor = nullptr;\n";
                 out << "  if (napi_define_class(env, \"" << iface.name
-                    << "\", NAPI_AUTO_LENGTH, &Constructor, nullptr, " << iface.methods.size()
+                    << "\", NAPI_AUTO_LENGTH, &Constructor, nullptr, " << propCount
                     << ", props, &ctor) == napi_ok) {\n";
                 out << "    napi_set_named_property(env, moduleExports, \"" << iface.name
                     << "\", ctor);\n";

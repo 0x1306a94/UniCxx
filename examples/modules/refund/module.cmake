@@ -1,5 +1,5 @@
 unicxx_add_module(
-  NAME demo
+  NAME refund
   DEPS
     unicxx_mod_network
     unicxx_mod_logger

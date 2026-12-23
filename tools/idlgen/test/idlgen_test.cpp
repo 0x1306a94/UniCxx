@@ -100,6 +100,12 @@ TEST(IdlGenTest, ParsesValidIdlAndSplitsGeneratedFilesPerType) {
     ASSERT_TRUE(androidMap.contains("android/jni/order_jni_register.cpp"));
     EXPECT_NE(androidMap["android/io/unicxx/order/OrderSummary.kt"].find("package io.unicxx.order"),
               std::string::npos);
+    EXPECT_NE(androidMap["android/io/unicxx/order/OrderListStore.kt"].find(": AutoCloseable"),
+              std::string::npos);
+    EXPECT_NE(androidMap["android/io/unicxx/order/OrderListStore.kt"].find("override fun close()"),
+              std::string::npos);
+    EXPECT_NE(androidMap["android/jni/order_list_store_jni.cpp"].find("nativeDispose"),
+              std::string::npos);
     EXPECT_NE(androidMap["android/jni/order_jni_register.cpp"].find("RegisterOrderJni"),
               std::string::npos);
 
@@ -150,6 +156,10 @@ TEST(IdlGenTest, ParsesValidIdlAndSplitsGeneratedFilesPerType) {
     EXPECT_NE(dts.find("export enum OrderAction"), std::string::npos);
     EXPECT_NE(dts.find("export interface OrderSummary"), std::string::npos);
     EXPECT_NE(dts.find("export class OrderListStore"), std::string::npos);
+    EXPECT_NE(dts.find("dispose(): void;"), std::string::npos);
+    EXPECT_NE(harmonyMap["harmony/libunicxx/src/main/cpp/napi/order_list_store_napi.cpp"].find(
+                  "Method_Dispose"),
+              std::string::npos);
     EXPECT_NE(harmonyMap["harmony/libunicxx/src/main/cpp/napi/order_list_store_napi.cpp"].find(
                   "napi_define_class"),
               std::string::npos);

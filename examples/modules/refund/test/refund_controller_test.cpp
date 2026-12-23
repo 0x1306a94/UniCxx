@@ -1,0 +1,416 @@
+#include "refund_controller.h"
+
+#include "refund/refund_observer.h"
+#include "unicxx/network/http_pipeline.h"
+
+#include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace unicxx::mod::refund {
+namespace {
+
+class InlineMainDispatcher final : public IMainDispatcher {
+  public:
+    void post(std::function<void()> task) override {
+        if (task) {
+            task();
+        }
+    }
+    bool isMainThread() const override {
+        return true;
+    }
+};
+
+class MockHttpEngine final : public network::IHttpEngine {
+  public:
+    using Handler = std::function<void(const network::HttpRequest &, network::HttpCallback)>;
+
+    void setHandler(Handler handler) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        handler_ = std::move(handler);
+    }
+
+    network::RequestId send(const network::HttpRequest &request,
+                            network::HttpCallback callback) override {
+        const network::RequestId id = nextId_.fetch_add(1);
+        Handler handlerCopy;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            handlerCopy = handler_;
+        }
+        if (handlerCopy) {
+            handlerCopy(request, std::move(callback));
+        }
+        return id;
+    }
+
+    void cancel(network::RequestId requestId) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cancelledIds_.push_back(requestId);
+    }
+
+    std::vector<network::RequestId> cancelledIds() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return cancelledIds_;
+    }
+
+  private:
+    std::atomic<network::RequestId> nextId_{1};
+    mutable std::mutex mutex_;
+    Handler handler_;
+    std::vector<network::RequestId> cancelledIds_;
+};
+
+class RecordingRefundObserver final : public RefundObserver {
+  public:
+    void onStateChanged(const RefundState &state) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            states_.push_back(state);
+        }
+        cv_.notify_all();
+    }
+
+    void onToast(const std::string &message) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            toasts_.push_back(message);
+        }
+        cv_.notify_all();
+    }
+
+    void onSubmitSucceeded(const std::string &refundNo) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            submittedRefundNos_.push_back(refundNo);
+        }
+        cv_.notify_all();
+    }
+
+    bool waitState(std::function<bool(const RefundState &)> predicate) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return cv_.wait_for(lock, std::chrono::seconds(2), [&]() {
+            return !states_.empty() && predicate(states_.back());
+        });
+    }
+
+    bool waitToastCount(size_t expected) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return cv_.wait_for(lock, std::chrono::seconds(2), [&]() {
+            return toasts_.size() >= expected;
+        });
+    }
+
+    bool waitSubmitted() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return cv_.wait_for(lock, std::chrono::seconds(2), [&]() {
+            return !submittedRefundNos_.empty();
+        });
+    }
+
+    RefundState latestState() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return states_.back();
+    }
+
+    std::vector<std::string> submittedRefundNos() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return submittedRefundNos_;
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
+    std::vector<RefundState> states_;
+    std::vector<std::string> toasts_;
+    std::vector<std::string> submittedRefundNos_;
+};
+
+std::string sampleDetailJson() {
+    return R"({
+      "tickets": [
+        {"ticket_id":"TK-1","passenger_name":"Alice","seat_label":"05A","paid_cents":20000,"refundable":true},
+        {"ticket_id":"TK-2","passenger_name":"Bob","seat_label":"05B","paid_cents":10000,"refundable":true},
+        {"ticket_id":"TK-3","passenger_name":"Carl","seat_label":"05C","paid_cents":5000,"refundable":false}
+      ],
+      "reasons": [
+        {"code":"schedule","label":"Schedule Change","fee_rate_percent":10},
+        {"code":"delay","label":"Train Delay","fee_rate_percent":0}
+      ]
+    })";
+}
+
+void flushQueue(const std::shared_ptr<SerialQueue> &queue) {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool flushed = false;
+    queue->dispatch([&]() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            flushed = true;
+        }
+        cv.notify_all();
+    });
+    std::unique_lock<std::mutex> lock(mutex);
+    ASSERT_TRUE(cv.wait_for(lock, std::chrono::seconds(2), [&]() { return flushed; }));
+}
+
+TEST(RefundControllerTest, LoadDetailAutoQuoteToggleAndSubmitFlow) {
+    auto pool = std::make_shared<ThreadPool>(2);
+    auto queue = std::make_shared<SerialQueue>(pool);
+    auto dispatcher = std::make_shared<InlineMainDispatcher>();
+    auto engine = std::make_shared<MockHttpEngine>();
+
+    std::string submittedRemark;
+    engine->setHandler([pool, &submittedRemark](const network::HttpRequest &req, network::HttpCallback cb) {
+        pool->submit([req, cb = std::move(cb), &submittedRemark]() {
+            network::HttpResponse resp;
+            resp.statusCode = 200;
+            if (req.url.find("refund_detail") != std::string::npos) {
+                resp.body = sampleDetailJson();
+            } else if (req.url.find("refund_quote") != std::string::npos) {
+                auto body = nlohmann::json::parse(req.body);
+                int64_t paid = body.at("paid_cents").get<int64_t>();
+                int32_t rate = body.at("fee_rate_percent").get<int32_t>();
+                int64_t fee = (paid * rate) / 100;
+                resp.body = nlohmann::json{{"fee_cents", fee}, {"refund_amount_cents", paid - fee}}.dump();
+            } else if (req.url.find("refund_submit") != std::string::npos) {
+                auto body = nlohmann::json::parse(req.body);
+                submittedRemark = body.at("remark").get<std::string>();
+                resp.body = R"({"refund_no":"RF-ORD99-001"})";
+            }
+            cb(std::move(resp));
+        });
+    });
+
+    auto pipeline = std::make_shared<network::HttpPipeline>(engine);
+    auto controller = RefundControllerImpl::create("ORD-99", queue, dispatcher, pipeline);
+    auto observer = std::make_shared<RecordingRefundObserver>();
+    controller->subscribe(observer);
+
+    controller->load();
+    ASSERT_TRUE(observer->waitState([](const RefundState &s) {
+        return s.pageStatus == RefundPageStatus::Ready && !s.isQuoting &&
+               s.refundAmountCents.has_value();
+    }));
+    EXPECT_EQ(observer->latestState().orderId, "ORD-99");
+    EXPECT_EQ(*observer->latestState().feeCents, 2000);
+    EXPECT_EQ(*observer->latestState().refundAmountCents, 18000);
+    EXPECT_TRUE(observer->latestState().canSubmit);
+
+    controller->toggleTicket("TK-3");
+    ASSERT_TRUE(observer->waitToastCount(1));
+
+    controller->toggleTicket("TK-2");
+    ASSERT_TRUE(observer->waitState([](const RefundState &s) {
+        return s.selectedTicketIds.size() == 2 && !s.isQuoting && s.refundAmountCents.has_value() &&
+               *s.refundAmountCents == 27000;
+    }));
+
+    controller->selectReason("delay");
+    ASSERT_TRUE(observer->waitState([](const RefundState &s) {
+        return s.selectedReasonCode == "delay" && !s.isQuoting && s.refundAmountCents.has_value() &&
+               *s.refundAmountCents == 30000;
+    }));
+    EXPECT_EQ(*observer->latestState().feeCents, 0);
+
+    controller->submit("Train delayed 2h");
+    ASSERT_TRUE(observer->waitSubmitted());
+    EXPECT_EQ(submittedRemark, "Train delayed 2h");
+    ASSERT_EQ(observer->submittedRefundNos().size(), 1u);
+    EXPECT_EQ(observer->submittedRefundNos()[0], "RF-ORD99-001");
+    EXPECT_FALSE(observer->latestState().canSubmit);
+
+    // Dropping controller automatically triggers RAII dispose (no manual destroy() needed).
+    controller.reset();
+    flushQueue(queue);
+    pool->shutdown();
+}
+
+TEST(RefundControllerTest, RapidChangeCancelsAndDiscardsStaleQuoteByEpoch) {
+    auto pool = std::make_shared<ThreadPool>(2);
+    auto queue = std::make_shared<SerialQueue>(pool);
+    auto dispatcher = std::make_shared<InlineMainDispatcher>();
+    auto engine = std::make_shared<MockHttpEngine>();
+
+    std::mutex heldMutex;
+    std::condition_variable heldCv;
+    network::HttpCallback heldFirstQuote;
+    std::atomic<int> quoteCount{0};
+
+    engine->setHandler([&](const network::HttpRequest &req, network::HttpCallback cb) {
+        if (req.url.find("refund_detail") != std::string::npos) {
+            pool->submit([cb = std::move(cb)]() {
+                cb(network::HttpResponse{200, {}, sampleDetailJson(), ""});
+            });
+            return;
+        }
+        if (req.url.find("refund_quote") != std::string::npos) {
+            const int seq = quoteCount.fetch_add(1) + 1;
+            if (seq == 1) {
+                {
+                    std::lock_guard<std::mutex> lock(heldMutex);
+                    heldFirstQuote = std::move(cb);
+                }
+                heldCv.notify_all();
+                return;
+            }
+            pool->submit([cb = std::move(cb)]() {
+                cb(network::HttpResponse{200, {}, R"({"fee_cents":0,"refund_amount_cents":20000})", ""});
+            });
+        }
+    });
+
+    auto pipeline = std::make_shared<network::HttpPipeline>(engine);
+    auto controller = RefundControllerImpl::create("ORD-100", queue, dispatcher, pipeline);
+    auto observer = std::make_shared<RecordingRefundObserver>();
+    controller->subscribe(observer);
+
+    controller->load();
+    {
+        std::unique_lock<std::mutex> lock(heldMutex);
+        ASSERT_TRUE(heldCv.wait_for(lock, std::chrono::seconds(2), [&]() {
+            return static_cast<bool>(heldFirstQuote);
+        }));
+    }
+
+    controller->selectReason("delay");
+    ASSERT_TRUE(observer->waitState([](const RefundState &s) {
+        return s.selectedReasonCode == "delay" && !s.isQuoting && s.refundAmountCents.has_value();
+    }));
+    EXPECT_EQ(*observer->latestState().refundAmountCents, 20000);
+    EXPECT_FALSE(engine->cancelledIds().empty());
+
+    heldFirstQuote(network::HttpResponse{200, {}, R"({"fee_cents":9999,"refund_amount_cents":1})", ""});
+    flushQueue(queue);
+
+    ASSERT_TRUE(observer->latestState().refundAmountCents.has_value());
+    EXPECT_EQ(*observer->latestState().refundAmountCents, 20000);
+
+    controller.reset();
+    flushQueue(queue);
+    pool->shutdown();
+}
+
+TEST(RefundControllerTest, ReleaseAutomaticallyCancelsInFlightQuoteAndIgnoresLateResponse) {
+    auto pool = std::make_shared<ThreadPool>(2);
+    auto queue = std::make_shared<SerialQueue>(pool);
+    auto dispatcher = std::make_shared<InlineMainDispatcher>();
+    auto engine = std::make_shared<MockHttpEngine>();
+
+    std::mutex heldMutex;
+    std::condition_variable heldCv;
+    network::HttpCallback heldQuote;
+
+    engine->setHandler([&](const network::HttpRequest &req, network::HttpCallback cb) {
+        if (req.url.find("refund_detail") != std::string::npos) {
+            pool->submit([cb = std::move(cb)]() {
+                cb(network::HttpResponse{200, {}, sampleDetailJson(), ""});
+            });
+            return;
+        }
+        if (req.url.find("refund_quote") != std::string::npos) {
+            {
+                std::lock_guard<std::mutex> lock(heldMutex);
+                heldQuote = std::move(cb);
+            }
+            heldCv.notify_all();
+        }
+    });
+
+    auto pipeline = std::make_shared<network::HttpPipeline>(engine);
+    auto controller = RefundControllerImpl::create("ORD-102", queue, dispatcher, pipeline);
+    auto observer = std::make_shared<RecordingRefundObserver>();
+    controller->subscribe(observer);
+
+    controller->load();
+    {
+        std::unique_lock<std::mutex> lock(heldMutex);
+        ASSERT_TRUE(heldCv.wait_for(lock, std::chrono::seconds(2), [&]() {
+            return static_cast<bool>(heldQuote);
+        }));
+    }
+
+    // Releasing the external handle immediately triggers dispose() & cancels in-flight quote.
+    controller.reset();
+    flushQueue(queue);
+    EXPECT_FALSE(engine->cancelledIds().empty());
+
+    // Delivering the late response after release must be safely ignored without UAF or state update.
+    heldQuote(network::HttpResponse{200, {}, R"({"fee_cents":100,"refund_amount_cents":19900})", ""});
+    flushQueue(queue);
+    EXPECT_FALSE(observer->latestState().refundAmountCents.has_value());
+
+    pool->shutdown();
+}
+
+TEST(RefundControllerTest, SubmitFailurePreservesFormAndAllowsRetry) {
+    auto pool = std::make_shared<ThreadPool>(2);
+    auto queue = std::make_shared<SerialQueue>(pool);
+    auto dispatcher = std::make_shared<InlineMainDispatcher>();
+    auto engine = std::make_shared<MockHttpEngine>();
+
+    std::atomic<int> submitAttempt{0};
+    engine->setHandler([pool, &submitAttempt](const network::HttpRequest &req, network::HttpCallback cb) {
+        pool->submit([req, cb = std::move(cb), &submitAttempt]() {
+            network::HttpResponse resp;
+            if (req.url.find("refund_detail") != std::string::npos) {
+                resp.statusCode = 200;
+                resp.body = sampleDetailJson();
+            } else if (req.url.find("refund_quote") != std::string::npos) {
+                resp.statusCode = 200;
+                resp.body = R"({"fee_cents":2000,"refund_amount_cents":18000})";
+            } else if (req.url.find("refund_submit") != std::string::npos) {
+                const int attempt = submitAttempt.fetch_add(1) + 1;
+                if (attempt == 1) {
+                    resp.statusCode = 500;
+                } else {
+                    resp.statusCode = 200;
+                    resp.body = R"({"refund_no":"RF-RETRY-OK"})";
+                }
+            }
+            cb(std::move(resp));
+        });
+    });
+
+    auto pipeline = std::make_shared<network::HttpPipeline>(engine);
+    auto controller = RefundControllerImpl::create("ORD-101", queue, dispatcher, pipeline);
+    auto observer = std::make_shared<RecordingRefundObserver>();
+    controller->subscribe(observer);
+
+    controller->load();
+    ASSERT_TRUE(observer->waitState([](const RefundState &s) { return s.canSubmit; }));
+
+    controller->toggleTicket("TK-1");
+    ASSERT_TRUE(observer->waitState([](const RefundState &s) {
+        return s.selectedTicketIds.empty() && !s.canSubmit;
+    }));
+    controller->submit("empty");
+    ASSERT_TRUE(observer->waitToastCount(1));
+
+    controller->toggleTicket("TK-1");
+    ASSERT_TRUE(observer->waitState([](const RefundState &s) { return s.canSubmit; }));
+
+    controller->submit("retry note");
+    ASSERT_TRUE(observer->waitToastCount(2));
+    EXPECT_EQ(observer->latestState().pageStatus, RefundPageStatus::Ready);
+    EXPECT_TRUE(observer->latestState().canSubmit);
+
+    controller->submit("retry note");
+    ASSERT_TRUE(observer->waitSubmitted());
+    EXPECT_EQ(observer->submittedRefundNos()[0], "RF-RETRY-OK");
+
+    controller.reset();
+    flushQueue(queue);
+    pool->shutdown();
+}
+
+}  // namespace
+}  // namespace unicxx::mod::refund

@@ -1,6 +1,6 @@
 namespace unicxx::registry {
 
-bool RegisterDemoCpp() {
+bool RegisterRefundCpp() {
     return true;
 }
 

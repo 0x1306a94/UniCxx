@@ -50,6 +50,11 @@ set(_modulemap_content
 "framework module UniCxx {\n  umbrella header \"UniCxx.h\"\n\n  export *\n  module * { export * }\n}\n")
 _unicxx_write_file_if_changed("${_modulemap}" "${_modulemap_content}")
 
+unicxx_record_generated_files(
+  "${_umbrella_header}"
+  "${_modulemap}"
+)
+
 set_source_files_properties(
   "${_umbrella_header}"
   "${CMAKE_CURRENT_SOURCE_DIR}/UniCxxBootstrap.h"

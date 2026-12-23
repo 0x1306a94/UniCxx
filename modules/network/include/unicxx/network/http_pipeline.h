@@ -36,7 +36,8 @@ class HttpPipeline : public std::enable_shared_from_this<HttpPipeline> {
 
     RequestId send(HttpRequest request, HttpCallback callback);
     Task<HttpResponse> sendAsync(HttpRequest request,
-                                 std::shared_ptr<SerialQueue> resumeQueue = nullptr);
+                                 std::shared_ptr<SerialQueue> resumeQueue = nullptr,
+                                 RequestId *outRequestId = nullptr);
     void cancel(RequestId requestId);
 
   private:

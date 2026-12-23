@@ -1,0 +1,60 @@
+module refund;
+namespace unicxx::mod::refund;
+objc_prefix UCRefund;
+java_package io.unicxx.refund;
+
+enum RefundPageStatus {
+  IDLE,
+  LOADING,
+  READY,
+  LOAD_ERROR,
+}
+
+struct RefundTicketItem {
+  ticket_id: string;
+  passenger_name: string;
+  seat_label: string;
+  paid_cents: i64;
+  refundable: bool;
+}
+
+struct RefundReasonOption {
+  code: string;
+  label: string;
+  fee_rate_percent: i32;
+}
+
+struct RefundState {
+  page_status: RefundPageStatus;
+  order_id: string;
+  load_error_message: optional<string>;
+
+  tickets: list<RefundTicketItem>;
+  reasons: list<RefundReasonOption>;
+
+  selected_ticket_ids: list<string>;
+  selected_reason_code: string;
+
+  is_quoting: bool;
+  refund_amount_cents: optional<i64>;
+  fee_cents: optional<i64>;
+
+  is_submitting: bool;
+  can_submit: bool;
+  submitted_refund_no: optional<string>;
+}
+
+callback RefundObserver {
+  @main on_state_changed(state: RefundState);
+  @main on_toast(message: string);
+  @main on_submit_succeeded(refund_no: string);
+}
+
+interface RefundController {
+  init(order_id: string);
+  subscribe(observer: RefundObserver);
+  load();
+  toggle_ticket(ticket_id: string);
+  select_reason(reason_code: string);
+  submit(remark: string);
+}

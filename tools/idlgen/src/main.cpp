@@ -1,18 +1,21 @@
 #include "generator.h"
 #include "parser.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
 
 void printUsage() {
     std::cerr << "Usage: unicxx-idlgen --idl <file.unicxx> [--idl <file2.unicxx> ...] --out <dir> "
-                 "[--targets cpp,android,apple,harmony] [--cmake-manifest <file.cmake>]\n";
+                 "[--targets cpp,android,apple,harmony] [--cmake-manifest <file.cmake>] "
+                 "[--record <manifest.txt>]\n";
 }
 
 std::vector<std::string> splitComma(std::string_view input) {
@@ -132,12 +135,61 @@ std::string buildCMakeManifest(const std::filesystem::path &outDir,
     return out.str();
 }
 
+bool syncRecordFile(const std::filesystem::path &outDir,
+                    const std::filesystem::path &recordPath,
+                    const std::vector<unicxx::idl::GeneratedFile> &outputs) {
+    std::unordered_set<std::string> currentSet;
+    std::vector<std::string> currentList;
+    currentList.reserve(outputs.size());
+    for (const auto &file : outputs) {
+        std::string rel = std::filesystem::path(file.relativePath).lexically_normal().generic_string();
+        if (currentSet.insert(rel).second) {
+            currentList.push_back(std::move(rel));
+        }
+    }
+    std::sort(currentList.begin(), currentList.end());
+
+    std::string oldContent;
+    if (readFile(recordPath, oldContent)) {
+        std::istringstream iss(oldContent);
+        std::string line;
+        std::error_code ec;
+        const auto rootNorm = outDir.lexically_normal();
+        while (std::getline(iss, line)) {
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            if (line.empty() || currentSet.contains(line)) {
+                continue;
+            }
+            auto stalePath = (outDir / line).lexically_normal();
+            std::filesystem::remove(stalePath, ec);
+            auto dir = stalePath.parent_path();
+            while (!dir.empty() && dir != rootNorm && dir != dir.root_path()) {
+                if (!std::filesystem::is_directory(dir, ec) ||
+                    !std::filesystem::is_empty(dir, ec)) {
+                    break;
+                }
+                std::filesystem::remove(dir, ec);
+                dir = dir.parent_path();
+            }
+        }
+    }
+
+    std::ostringstream out;
+    for (const auto &rel : currentList) {
+        out << rel << "\n";
+    }
+    return writeFileIfChanged(recordPath, out.str());
+}
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
     std::vector<std::string> idlPaths;
     std::string outDir;
     std::string manifestPath;
+    std::string recordPath;
     std::string targetsArg = "cpp,android,apple,harmony";
 
     for (int i = 1; i < argc; ++i) {
@@ -150,6 +202,8 @@ int main(int argc, char *argv[]) {
             targetsArg = argv[++i];
         } else if (arg == "--cmake-manifest" && i + 1 < argc) {
             manifestPath = argv[++i];
+        } else if (arg == "--record" && i + 1 < argc) {
+            recordPath = argv[++i];
         } else if (arg == "-h" || arg == "--help") {
             printUsage();
             return 0;
@@ -233,6 +287,13 @@ int main(int argc, char *argv[]) {
         const std::string manifest = buildCMakeManifest(outDir, outputs);
         if (!writeFileIfChanged(manifestPath, manifest)) {
             std::cerr << "unicxx-idlgen: failed to write manifest: " << manifestPath << "\n";
+            return 1;
+        }
+    }
+
+    if (!recordPath.empty()) {
+        if (!syncRecordFile(outDir, recordPath, outputs)) {
+            std::cerr << "unicxx-idlgen: failed to update record file: " << recordPath << "\n";
             return 1;
         }
     }

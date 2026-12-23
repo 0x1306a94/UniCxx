@@ -82,11 +82,15 @@ RequestId HttpPipeline::send(HttpRequest request, HttpCallback callback) {
 }
 
 Task<HttpResponse> HttpPipeline::sendAsync(HttpRequest request,
-                                           std::shared_ptr<SerialQueue> resumeQueue) {
+                                           std::shared_ptr<SerialQueue> resumeQueue,
+                                           RequestId *outRequestId) {
     auto self = shared_from_this();
     co_return co_await makeCallbackAwaiter<HttpResponse>(
-        [self, req = std::move(request)](HttpCallback cb) mutable {
-            self->send(std::move(req), std::move(cb));
+        [self, req = std::move(request), outRequestId](HttpCallback cb) mutable {
+            const RequestId id = self->send(std::move(req), std::move(cb));
+            if (outRequestId) {
+                *outRequestId = id;
+            }
         },
         std::move(resumeQueue));
 }

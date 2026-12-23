@@ -203,6 +203,56 @@ void emitObjcHeaderDeps(std::ostringstream &out, const ObjcHeaderDeps &deps) {
     }
 }
 
+std::string cppTypeForObjc(const TypeRef &type, const ModuleSpec &module, const std::string &ns) {
+    switch (type.kind) {
+        case TypeRef::Kind::Bool:
+            return "bool";
+        case TypeRef::Kind::I32:
+            return "int32_t";
+        case TypeRef::Kind::I64:
+            return "int64_t";
+        case TypeRef::Kind::F64:
+            return "double";
+        case TypeRef::Kind::String:
+            return "std::string";
+        case TypeRef::Kind::Bytes:
+            return "std::vector<uint8_t>";
+        case TypeRef::Kind::List:
+            return "std::vector<" + cppTypeForObjc(type.typeArgs[0], module, ns) + ">";
+        case TypeRef::Kind::Map:
+            return "std::map<std::string, " + cppTypeForObjc(type.typeArgs[1], module, ns) + ">";
+        case TypeRef::Kind::Optional:
+            return "std::optional<" + cppTypeForObjc(type.typeArgs[0], module, ns) + ">";
+        case TypeRef::Kind::Named:
+            if (module.hasCallback(type.name)) {
+                return "std::shared_ptr<" + ns + "::" + type.name + ">";
+            }
+            return ns + "::" + type.name;
+        case TypeRef::Kind::Void:
+            return "void";
+    }
+    return "void";
+}
+
+std::string cppParamTypeForObjc(const TypeRef &type,
+                                const ModuleSpec &module,
+                                const std::string &ns) {
+    switch (type.kind) {
+        case TypeRef::Kind::Bool:
+        case TypeRef::Kind::I32:
+        case TypeRef::Kind::I64:
+        case TypeRef::Kind::F64:
+            return cppTypeForObjc(type, module, ns);
+        case TypeRef::Kind::Named:
+            if (module.hasEnum(type.name) || module.hasCallback(type.name)) {
+                return cppTypeForObjc(type, module, ns);
+            }
+            return "const " + cppTypeForObjc(type, module, ns) + "&";
+        default:
+            return "const " + cppTypeForObjc(type, module, ns) + "&";
+    }
+}
+
 std::string cppToObjcExpr(const TypeRef &type,
                           const std::string &expr,
                           const ModuleSpec &module,
@@ -416,18 +466,7 @@ class AppleGenerator final : public ICodeGenerator {
                         if (i > 0)
                             out << ", ";
                         const auto &p = m.params[i];
-                        if (p.type.kind == TypeRef::Kind::Bool || p.type.kind == TypeRef::Kind::I32 ||
-                            p.type.kind == TypeRef::Kind::I64 || p.type.kind == TypeRef::Kind::F64 ||
-                            (p.type.kind == TypeRef::Kind::Named && module.hasEnum(p.type.name))) {
-                            out << (p.type.kind == TypeRef::Kind::Bool      ? "bool"
-                                        : p.type.kind == TypeRef::Kind::I32 ? "int32_t"
-                                        : p.type.kind == TypeRef::Kind::I64 ? "int64_t"
-                                        : p.type.kind == TypeRef::Kind::F64 ? "double"
-                                                                            : ns + "::" + p.type.name)
-                                << " " << toCamelCase(p.name);
-                        } else {
-                            out << "const " << ns << "::" << p.type.name << "& " << toCamelCase(p.name);
-                        }
+                        out << cppParamTypeForObjc(p.type, module, ns) << " " << toCamelCase(p.name);
                     }
                     out << ") override {\n";
                     out << "    __weak id<" << objcProto << "> weakDelegate = delegate_;\n";
