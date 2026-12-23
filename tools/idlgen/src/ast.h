@@ -1,0 +1,107 @@
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace unicxx::idl {
+
+struct SourceLocation {
+    size_t line = 1;
+    size_t column = 1;
+};
+
+struct TypeRef {
+    enum class Kind {
+        Void,
+        Bool,
+        I32,
+        I64,
+        F64,
+        String,
+        Bytes,
+        List,
+        Map,
+        Optional,
+        Named,
+    };
+
+    Kind kind = Kind::Void;
+    std::string name;
+    std::vector<TypeRef> typeArgs;
+    SourceLocation location;
+};
+
+struct EnumSpec {
+    std::string name;
+    std::vector<std::string> values;
+    SourceLocation location;
+};
+
+struct FieldSpec {
+    std::string name;
+    TypeRef type;
+    SourceLocation location;
+};
+
+struct StructSpec {
+    std::string name;
+    std::vector<FieldSpec> fields;
+    SourceLocation location;
+};
+
+enum class CallbackThread {
+    Any,
+    Main,
+};
+
+struct ParamSpec {
+    std::string name;
+    TypeRef type;
+    SourceLocation location;
+};
+
+struct CallbackMethodSpec {
+    std::string name;
+    std::vector<ParamSpec> params;
+    CallbackThread thread = CallbackThread::Any;
+    SourceLocation location;
+};
+
+struct CallbackSpec {
+    std::string name;
+    std::vector<CallbackMethodSpec> methods;
+    SourceLocation location;
+};
+
+struct InterfaceMethodSpec {
+    std::string name;
+    std::vector<ParamSpec> params;
+    TypeRef returnType;
+    SourceLocation location;
+};
+
+struct InterfaceSpec {
+    std::string name;
+    std::vector<InterfaceMethodSpec> methods;
+    SourceLocation location;
+};
+
+struct ModuleSpec {
+    std::string moduleName;
+    std::string cppNamespace;
+    std::string objcPrefix;
+    std::string javaPackage;
+
+    std::vector<EnumSpec> enums;
+    std::vector<StructSpec> structs;
+    std::vector<CallbackSpec> callbacks;
+    std::vector<InterfaceSpec> interfaces;
+
+    bool hasEnum(const std::string &name) const;
+    bool hasStruct(const std::string &name) const;
+    bool hasCallback(const std::string &name) const;
+    bool hasInterface(const std::string &name) const;
+};
+
+}  // namespace unicxx::idl
