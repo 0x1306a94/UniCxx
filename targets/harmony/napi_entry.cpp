@@ -1,11 +1,16 @@
 #include <napi/native_api.h>
 
 namespace unicxx::registry {
-napi_value RegisterAllNapiModules(napi_env env, napi_value exports);
+napi_value RegisterAllNapiModules(napi_env env, napi_value unicxxExports);
 }
 
 static napi_value Init(napi_env env, napi_value exports) {
-    return unicxx::registry::RegisterAllNapiModules(env, exports);
+    napi_value unicxxNamespace = nullptr;
+    napi_create_object(env, &unicxxNamespace);
+    napi_set_named_property(env, exports, "unicxx", unicxxNamespace);
+
+    unicxx::registry::RegisterAllNapiModules(env, unicxxNamespace);
+    return exports;
 }
 
 static napi_module kUniCxxModule = {

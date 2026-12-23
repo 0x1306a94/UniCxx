@@ -2,7 +2,112 @@
 
 #include <napi/native_api.h>
 
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
 namespace unicxx::bridge {
+
+inline napi_value toNapi(napi_env env, bool value) {
+    napi_value out = nullptr;
+    napi_get_boolean(env, value, &out);
+    return out;
+}
+
+inline napi_value toNapi(napi_env env, int32_t value) {
+    napi_value out = nullptr;
+    napi_create_int32(env, value, &out);
+    return out;
+}
+
+inline napi_value toNapi(napi_env env, int64_t value) {
+    napi_value out = nullptr;
+    napi_create_int64(env, value, &out);
+    return out;
+}
+
+inline napi_value toNapi(napi_env env, double value) {
+    napi_value out = nullptr;
+    napi_create_double(env, value, &out);
+    return out;
+}
+
+inline napi_value toNapi(napi_env env, const std::string &value) {
+    napi_value out = nullptr;
+    napi_create_string_utf8(env, value.data(), value.size(), &out);
+    return out;
+}
+
+inline napi_value toNapi(napi_env env, const std::vector<uint8_t> &value) {
+    void *data = nullptr;
+    napi_value out = nullptr;
+    if (napi_create_arraybuffer(env, value.size(), &data, &out) == napi_ok && data != nullptr &&
+        !value.empty()) {
+        std::memcpy(data, value.data(), value.size());
+    }
+    return out;
+}
+
+inline bool fromNapiBool(napi_env env, napi_value value) {
+    bool out = false;
+    if (value != nullptr) {
+        napi_get_value_bool(env, value, &out);
+    }
+    return out;
+}
+
+inline int32_t fromNapiInt32(napi_env env, napi_value value) {
+    int32_t out = 0;
+    if (value != nullptr) {
+        napi_get_value_int32(env, value, &out);
+    }
+    return out;
+}
+
+inline int64_t fromNapiInt64(napi_env env, napi_value value) {
+    int64_t out = 0;
+    if (value != nullptr) {
+        napi_get_value_int64(env, value, &out);
+    }
+    return out;
+}
+
+inline double fromNapiDouble(napi_env env, napi_value value) {
+    double out = 0.0;
+    if (value != nullptr) {
+        napi_get_value_double(env, value, &out);
+    }
+    return out;
+}
+
+inline std::string fromNapiString(napi_env env, napi_value value) {
+    if (value == nullptr) {
+        return {};
+    }
+    size_t len = 0;
+    if (napi_get_value_string_utf8(env, value, nullptr, 0, &len) != napi_ok || len == 0) {
+        return {};
+    }
+    std::string out(len, '\0');
+    size_t copied = 0;
+    napi_get_value_string_utf8(env, value, out.data(), len + 1, &copied);
+    out.resize(copied);
+    return out;
+}
+
+inline std::vector<uint8_t> fromNapiBytes(napi_env env, napi_value value) {
+    if (value == nullptr) {
+        return {};
+    }
+    void *data = nullptr;
+    size_t len = 0;
+    if (napi_get_arraybuffer_info(env, value, &data, &len) != napi_ok || data == nullptr || len == 0) {
+        return {};
+    }
+    const auto *bytes = static_cast<const uint8_t *>(data);
+    return std::vector<uint8_t>(bytes, bytes + len);
+}
 
 // RAII wrapper for napi_threadsafe_function (TSFN) to safely dispatch worker callbacks to ArkTS.
 class NapiThreadSafeCallback {

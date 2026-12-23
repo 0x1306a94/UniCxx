@@ -139,24 +139,79 @@ function(unicxx_collect_src_files SRC_ROOT OUT_HEADERS OUT_SOURCES OUT_PLAT_DIRS
   set(${OUT_PLAT_DIRS} "${_plat_dirs}" PARENT_SCOPE)
 endfunction()
 
-function(unicxx_get_idlgen_command OUT_CMD OUT_DEP)
+# Ensures a runnable host unicxx-idlgen binary is ready during CMake configure phase so that
+# generated files exist immediately on disk (visible in Xcode / IDEs before the first build).
+function(unicxx_ensure_idlgen OUT_BIN)
   if(UNICXX_IDLGEN_EXECUTABLE)
-    set(${OUT_CMD} "${UNICXX_IDLGEN_EXECUTABLE}" PARENT_SCOPE)
-    set(${OUT_DEP} "" PARENT_SCOPE)
-  elseif(TARGET unicxx-idlgen)
-    set(${OUT_CMD} "$<TARGET_FILE:unicxx-idlgen>" PARENT_SCOPE)
-    set(${OUT_DEP} "unicxx-idlgen" PARENT_SCOPE)
-  else()
-    message(FATAL_ERROR
-      "unicxx-idlgen target is unavailable (likely cross-compiling). "
-      "Build unicxx-idlgen on the host first and pass -DUNICXX_IDLGEN_EXECUTABLE=/path/to/unicxx-idlgen.")
+    if(NOT EXISTS "${UNICXX_IDLGEN_EXECUTABLE}")
+      message(FATAL_ERROR "UNICXX_IDLGEN_EXECUTABLE does not exist: ${UNICXX_IDLGEN_EXECUTABLE}")
+    endif()
+    set(${OUT_BIN} "${UNICXX_IDLGEN_EXECUTABLE}" PARENT_SCOPE)
+    return()
   endif()
+
+  if(CMAKE_CROSSCOMPILING)
+    message(FATAL_ERROR
+      "Cross-compiling requires a prebuilt host unicxx-idlgen. "
+      "Build tools/idlgen on the host first and pass -DUNICXX_IDLGEN_EXECUTABLE=/path/to/unicxx-idlgen.")
+  endif()
+
+  get_property(_cached_bin GLOBAL PROPERTY _UNICXX_BOOTSTRAPPED_IDLGEN)
+  if(_cached_bin AND EXISTS "${_cached_bin}")
+    set(${OUT_BIN} "${_cached_bin}" PARENT_SCOPE)
+    return()
+  endif()
+
+  set(_idlgen_src "${CMAKE_SOURCE_DIR}/tools/idlgen")
+  set(_idlgen_build "${CMAKE_BINARY_DIR}/_host_idlgen")
+
+  set(_gen_args "")
+  if(NOT CMAKE_HOST_WIN32)
+    set(_gen_args -G "Unix Makefiles")
+  endif()
+
+  message(STATUS "UniCxx: bootstrapping host unicxx-idlgen in ${_idlgen_build}")
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" ${_gen_args}
+      -S "${_idlgen_src}"
+      -B "${_idlgen_build}"
+      -DCMAKE_BUILD_TYPE=Release
+      -DUNICXX_BUILD_TESTS=OFF
+    RESULT_VARIABLE _cfg_rc
+    OUTPUT_QUIET
+  )
+  if(NOT _cfg_rc EQUAL 0)
+    message(FATAL_ERROR "Failed to configure host unicxx-idlgen (exit ${_cfg_rc})")
+  endif()
+
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}"
+      --build "${_idlgen_build}"
+      --target unicxx-idlgen
+      --parallel
+    RESULT_VARIABLE _build_rc
+    OUTPUT_QUIET
+  )
+  if(NOT _build_rc EQUAL 0)
+    message(FATAL_ERROR "Failed to build host unicxx-idlgen (exit ${_build_rc})")
+  endif()
+
+  set(_bin "${_idlgen_build}/unicxx-idlgen${CMAKE_HOST_EXECUTABLE_SUFFIX}")
+  if(NOT EXISTS "${_bin}")
+    set(_bin "${_idlgen_build}/Release/unicxx-idlgen${CMAKE_HOST_EXECUTABLE_SUFFIX}")
+  endif()
+  if(NOT EXISTS "${_bin}")
+    message(FATAL_ERROR "Bootstrapped unicxx-idlgen binary not found in ${_idlgen_build}")
+  endif()
+
+  set_property(GLOBAL PROPERTY _UNICXX_BOOTSTRAPPED_IDLGEN "${_bin}")
+  set(${OUT_BIN} "${_bin}" PARENT_SCOPE)
 endfunction()
 
 # Convention-over-configuration module registration:
 #   <module>/
 #     module.cmake
-#     idl/<name>.unicxx           (optional; triggers unicxx-idlgen automatically)
+#     idl/<name>.unicxx           (optional; generated immediately at configure time)
 #     include/**/*.h              (public headers, shown in IDE project tree)
 #     src/**/*.{h,hpp,cpp}        (common sources, excluding src/platform/**)
 #     src/platform/<os>/**        (auto-selected by target platform; zero #ifdef macros)
@@ -212,7 +267,7 @@ function(unicxx_add_module)
     endif()
   endforeach()
 
-  # 4. Optional IDL auto-discovery (idl/<name>.unicxx or explicit IDL argument)
+  # 3. Optional IDL auto-discovery & immediate configure-time generation
   set(_idl_file "")
   if(MOD_IDL)
     get_filename_component(_idl_file "${MOD_IDL}" ABSOLUTE BASE_DIR "${_mod_root}")
@@ -221,62 +276,55 @@ function(unicxx_add_module)
   endif()
 
   set(_gen_files "")
-  set(_gen_target "")
-  set(_gen_dir "")
+  set(_gen_root "${CMAKE_BINARY_DIR}/generated")
   if(_idl_file)
-    set(_gen_dir "${CMAKE_BINARY_DIR}/generated/${MOD_NAME}")
-    _unicxx_to_pascal_case("${MOD_NAME}" _mod_pascal)
+    set(_manifest "${_gen_root}/manifests/${MOD_NAME}.cmake")
+    unicxx_ensure_idlgen(_idlgen_bin)
 
-    set(_gen_cpp_types "${_gen_dir}/cpp/${MOD_NAME}_types.h")
-    set(_gen_cpp_iface "${_gen_dir}/cpp/${MOD_NAME}_interface.h")
-    set(_gen_android_kt "${_gen_dir}/android/${MOD_NAME}.kt")
-    set(_gen_android_jni "${_gen_dir}/android/${MOD_NAME}_jni.cpp")
-    set(_gen_apple_h "${_gen_dir}/apple/${_mod_pascal}Bridge.h")
-    set(_gen_apple_mm "${_gen_dir}/apple/${_mod_pascal}Bridge.mm")
-    set(_gen_harmony_dts "${_gen_dir}/harmony/${MOD_NAME}.d.ts")
-    set(_gen_harmony_napi "${_gen_dir}/harmony/${MOD_NAME}_napi.cpp")
-
-    set(_all_outputs
-      "${_gen_cpp_types}"
-      "${_gen_cpp_iface}"
-      "${_gen_android_kt}"
-      "${_gen_android_jni}"
-      "${_gen_apple_h}"
-      "${_gen_apple_mm}"
-      "${_gen_harmony_dts}"
-      "${_gen_harmony_napi}"
-    )
-
-    unicxx_get_idlgen_command(_idlgen_cmd _idlgen_dep)
-    add_custom_command(
-      OUTPUT ${_all_outputs}
-      COMMAND "${_idlgen_cmd}"
-        --idl "${_idl_file}"
-        --out "${_gen_dir}"
-        --targets cpp,android,apple,harmony
-      DEPENDS "${_idl_file}" ${_idlgen_dep}
-      COMMENT "Generating UniCxx bindings for module '${MOD_NAME}'"
-      VERBATIM
-    )
-
-    set(_gen_target "unicxx_mod_${MOD_NAME}_idl")
-    add_custom_target(${_gen_target} DEPENDS ${_all_outputs})
-    set_target_properties(${_gen_target} PROPERTIES FOLDER "Generated")
-
-    list(APPEND _gen_files "${_gen_cpp_types}" "${_gen_cpp_iface}")
+    set(_idl_targets "cpp")
     if(ANDROID)
-      list(APPEND _gen_files "${_gen_android_jni}")
+      set(_idl_targets "cpp,android")
     elseif(OHOS)
-      list(APPEND _gen_files "${_gen_harmony_napi}")
+      set(_idl_targets "cpp,harmony-napi")
+    elseif(APPLE)
+      set(_idl_targets "cpp,apple")
     endif()
-    list(APPEND _public_includes "${_gen_dir}/cpp")
+
+    execute_process(
+      COMMAND "${_idlgen_bin}"
+        --idl "${_idl_file}"
+        --out "${_gen_root}"
+        --targets "${_idl_targets}"
+        --cmake-manifest "${_manifest}"
+      RESULT_VARIABLE _gen_rc
+    )
+    if(NOT _gen_rc EQUAL 0)
+      message(FATAL_ERROR "unicxx-idlgen failed for ${_idl_file} (exit ${_gen_rc})")
+    endif()
+
+    # Re-run configure automatically whenever the IDL file changes
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_idl_file}")
+
+    include("${_manifest}")
+    list(APPEND _gen_files ${UNICXX_GEN_CPP_HEADERS})
+    if(ANDROID)
+      list(APPEND _gen_files ${UNICXX_GEN_ANDROID_SOURCES})
+    elseif(OHOS)
+      list(APPEND _gen_files ${UNICXX_GEN_HARMONY_HEADERS} ${UNICXX_GEN_HARMONY_SOURCES})
+      list(APPEND _public_includes "${_gen_root}/harmony/napi")
+    endif()
+    list(APPEND _public_includes "${_gen_root}/cpp")
 
     set_property(GLOBAL APPEND PROPERTY UNICXX_IDL_MODULES "${MOD_NAME}")
-    set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_APPLE_HEADERS "${_gen_apple_h}")
-    set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_APPLE_MMS "${_gen_apple_mm}")
-    set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_APPLE_DIRS "${_gen_dir}/apple")
-    set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_CPP_DIRS "${_gen_dir}/cpp")
-    set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_IDL_TARGETS "${_gen_target}")
+    set_property(GLOBAL PROPERTY "UNICXX_MOD_${MOD_NAME}_APPLE_PUBLIC_HEADERS"
+      ${UNICXX_GEN_APPLE_HEADERS})
+    set_property(GLOBAL PROPERTY "UNICXX_MOD_${MOD_NAME}_APPLE_PRIVATE_HEADERS"
+      ${UNICXX_GEN_APPLE_PRIVATE_HEADERS})
+    set_property(GLOBAL PROPERTY "UNICXX_MOD_${MOD_NAME}_APPLE_SOURCES"
+      ${UNICXX_GEN_APPLE_SOURCES})
+    set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_APPLE_DIRS
+      "${_gen_root}/apple/unicxx/${MOD_NAME}")
+    set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_CPP_DIRS "${_gen_root}/cpp")
   endif()
 
   set(_local_files
@@ -294,13 +342,9 @@ function(unicxx_add_module)
   )
   set_target_properties(${_lib_target} PROPERTIES FOLDER "Modules")
 
-  if(_gen_target)
-    add_dependencies(${_lib_target} ${_gen_target})
-  endif()
-
   source_group(TREE "${_mod_root}" FILES ${_local_files})
   if(_gen_files)
-    source_group(TREE "${_gen_dir}" PREFIX "generated" FILES ${_gen_files})
+    source_group(TREE "${_gen_root}" PREFIX "generated" FILES ${_gen_files})
   endif()
 
   list(REMOVE_DUPLICATES _public_includes)
@@ -341,7 +385,7 @@ function(unicxx_add_module)
 
   set_property(GLOBAL APPEND PROPERTY UNICXX_MODULES "${MOD_NAME}")
 
-  # 5. Optional module unit tests (test/*_test.cpp)
+  # 4. Optional module unit tests (test/*_test.cpp)
   if(UNICXX_BUILD_TESTS AND TARGET GTest::gtest_main AND EXISTS "${_mod_root}/test")
     file(GLOB _test_srcs CONFIGURE_DEPENDS "${_mod_root}/test/*_test.cpp")
     file(GLOB _test_hdrs CONFIGURE_DEPENDS "${_mod_root}/test/*.h")
@@ -432,6 +476,16 @@ function(unicxx_discover_modules)
       endif()
     endforeach()
   endif()
+endfunction()
+
+function(_unicxx_write_file_if_changed PATH CONTENT)
+  if(EXISTS "${PATH}")
+    file(READ "${PATH}" _existing)
+    if(_existing STREQUAL "${CONTENT}")
+      return()
+    endif()
+  endif()
+  file(WRITE "${PATH}" "${CONTENT}")
 endfunction()
 
 function(unicxx_generate_registry)

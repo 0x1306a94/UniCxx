@@ -8,7 +8,9 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 option(UNICXX_BUILD_TESTS "Build UniCxx unit tests" ON)
 option(UNICXX_BUILD_EXAMPLES "Include examples/modules in module discovery" ON)
-option(UNICXX_BUILD_APPLE_VERIFY "Compile-check generated Apple ObjC++ bridge on macOS" ON)
+
+set(UNICXX_VERSION "0.1.0" CACHE STRING "UniCxx release version")
+set(UNICXX_APPLE_BUNDLE_ID "io.unicxx.UniCxx" CACHE STRING "Apple UniCxx.framework bundle identifier")
 
 set(UNICXX_MODULE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/modules" CACHE STRING
     "Semicolon-separated list of module root directories to auto-discover")
@@ -73,7 +75,7 @@ elseif(OHOS)
   add_subdirectory(targets/harmony)
 else()
   add_subdirectory(targets/host)
-  if(APPLE AND UNICXX_BUILD_APPLE_VERIFY)
+  if(APPLE)
     add_subdirectory(targets/apple)
   endif()
 endif()

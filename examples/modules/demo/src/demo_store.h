@@ -1,13 +1,24 @@
 #pragma once
 
-#include "demo_interface.h"
-#include "unicxx/network/http_pipeline.h"
+#include "demo/demo_state.h"
+#include "demo/demo_store.h"
 #include "unicxx/runtime/base_store.h"
 #include "unicxx/runtime/event_bus.h"
-#include "unicxx/storage/secure_storage.h"
 
 #include <memory>
 #include <string>
+
+namespace unicxx::logger {
+class ILogger;
+};
+
+namespace unicxx::network {
+class HttpPipeline;
+};
+
+namespace unicxx::storage {
+class ISecureStorage;
+};
 
 namespace unicxx::mod::demo {
 
@@ -23,7 +34,8 @@ class DemoStoreImpl final : public DemoStore,
         std::shared_ptr<IMainDispatcher> mainDispatcher,
         std::shared_ptr<network::HttpPipeline> pipeline,
         std::shared_ptr<storage::ISecureStorage> storage,
-        std::shared_ptr<EventBus> eventBus);
+        std::shared_ptr<EventBus> eventBus,
+        std::shared_ptr<logger::ILogger> logger = nullptr);
 
     void subscribe(std::shared_ptr<DemoObserver> observer) override;
     void refresh() override;
@@ -36,13 +48,15 @@ class DemoStoreImpl final : public DemoStore,
                   std::shared_ptr<IMainDispatcher> mainDispatcher,
                   std::shared_ptr<network::HttpPipeline> pipeline,
                   std::shared_ptr<storage::ISecureStorage> storage,
-                  std::shared_ptr<EventBus> eventBus);
+                  std::shared_ptr<EventBus> eventBus,
+                  std::shared_ptr<logger::ILogger> logger);
 
     void init();
 
     std::shared_ptr<network::HttpPipeline> pipeline_;
     std::shared_ptr<storage::ISecureStorage> storage_;
     std::shared_ptr<EventBus> eventBus_;
+    std::shared_ptr<logger::ILogger> logger_;
     EventSubscription noteSub_;
     int32_t currentPage_ = 0;
     bool isLoadingMore_ = false;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -81,8 +82,14 @@ struct InterfaceMethodSpec {
     SourceLocation location;
 };
 
+struct InitSpec {
+    std::vector<ParamSpec> params;
+    SourceLocation location;
+};
+
 struct InterfaceSpec {
     std::string name;
+    std::optional<InitSpec> init;
     std::vector<InterfaceMethodSpec> methods;
     SourceLocation location;
 };

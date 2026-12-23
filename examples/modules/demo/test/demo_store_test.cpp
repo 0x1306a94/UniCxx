@@ -1,5 +1,9 @@
 #include "demo_store.h"
 
+#include "demo/demo_observer.h"
+#include "unicxx/network/http_pipeline.h"
+#include "unicxx/storage/secure_storage.h"
+
 #include <gtest/gtest.h>
 
 #include <atomic>

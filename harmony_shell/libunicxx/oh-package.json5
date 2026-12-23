@@ -1,0 +1,11 @@
+{
+  "name": "libunicxx",
+  "version": "0.1.0",
+  "description": "UniCxx HarmonyOS HAR bridge library.",
+  "main": "Index.ets",
+  "author": "UniCxx",
+  "license": "MIT",
+  "dependencies": {
+    "libunicxx.so": "file:./src/main/cpp/types/libunicxx"
+  }
+}

@@ -481,10 +481,34 @@ class Parser {
             return false;
 
         while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
-            InterfaceMethodSpec method;
-            method.location = current().location;
-            if (!consumeIdentifier(method.name, "interface method name", result.error))
+            SourceLocation methodLoc = current().location;
+            std::string methodName;
+            if (!consumeIdentifier(methodName, "interface method name", result.error))
                 return false;
+
+            if (methodName == "init") {
+                if (spec.init.has_value()) {
+                    result.error = formatError(methodLoc,
+                                               "duplicate init declaration in interface '" + spec.name + "'");
+                    return false;
+                }
+                InitSpec initSpec;
+                initSpec.location = methodLoc;
+                if (!parseParamList(initSpec.params, result.error))
+                    return false;
+                if (check(TokenKind::Arrow)) {
+                    result.error = formatError(current().location, "init cannot declare a return type");
+                    return false;
+                }
+                if (!consume(TokenKind::Semicolon, "';'", result.error))
+                    return false;
+                spec.init = std::move(initSpec);
+                continue;
+            }
+
+            InterfaceMethodSpec method;
+            method.location = methodLoc;
+            method.name = std::move(methodName);
             if (!parseParamList(method.params, result.error))
                 return false;
             if (check(TokenKind::Arrow)) {
@@ -723,6 +747,12 @@ std::string validateModule(const ModuleSpec &module) {
     }
 
     for (const auto &i : module.interfaces) {
+        if (i.init.has_value()) {
+            for (const auto &p : i.init->params) {
+                if (auto err = validateType(module, p.type, true); !err.empty())
+                    return err;
+            }
+        }
         for (const auto &m : i.methods) {
             for (const auto &p : m.params) {
                 if (auto err = validateType(module, p.type, true); !err.empty())

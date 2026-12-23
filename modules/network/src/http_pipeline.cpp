@@ -1,5 +1,7 @@
 #include "unicxx/network/http_pipeline.h"
 
+#include "unicxx/logger/logger.h"
+
 namespace unicxx::network {
 
 HttpPipeline::HttpPipeline(std::shared_ptr<IHttpEngine> engine,

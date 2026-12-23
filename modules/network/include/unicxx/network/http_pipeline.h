@@ -1,11 +1,14 @@
 #pragma once
 
-#include "unicxx/logger/logger.h"
 #include "unicxx/network/http_engine.h"
 
 #include <functional>
 #include <memory>
 #include <vector>
+
+namespace unicxx::logger {
+class ILogger;
+}
 
 namespace unicxx::network {
 
