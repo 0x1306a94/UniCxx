@@ -10,7 +10,7 @@
 4. **C++20 无异常协程与自动生命周期**：通过轻量级 `Task<T>`、`CallbackAwaiter`、`switchTo` 与 `StateController::launch` 消除回调嵌套；外层句柄释放即自动触发 `onDispose()` 取消在途请求与断开回调（Apple ARC 零手动释放，HarmonyOS / Android 由 `idlgen` 自动生成 `dispose()` / `AutoCloseable.close()`，业务 IDL 无需手写 `destroy()`），并配合 `ThreadPool::shared()`、`IMainDispatcher::current()`、`defaultLogger()`、`defaultHttpPipeline()` 共享进程级基础设施。
 5. **对内 / 对外模块统一机制**：模块可仅对内暴露 C++ API（不写 IDL），也可放置 `idl/<name>.unicxx` 自动生成 C++ / Android / Apple / Harmony 四端胶水（支持默认 `init` 与 IDL 自定义 `init(...)`）。
 6. **单产物防冲突**：
-   - **Apple**：动态库 `UniCxx.framework`（按模块分目录的 Headers、`module.modulemap`、`Info.plist`、`-exported_symbols_list` 仅导出 `UC*` ObjC 类）。
+   - **Apple**：动态库 `UniCxx.framework`（按模块分目录的 Headers、`module.modulemap`、`Info.plist`、按模块 `objc_prefix` 自动生成的 `export.sym` 与 `-exported_symbols_list`）。
    - **Android / HarmonyOS**：单一 `libunicxx.so`（`c++_static` + `-fno-exceptions` + `-fvisibility=hidden` + `--gc-sections` + `--version-script`）。
 
 ## 目录结构

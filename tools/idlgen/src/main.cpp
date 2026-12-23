@@ -71,16 +71,26 @@ bool writeFileIfChanged(const std::filesystem::path &path, const std::string &co
 }
 
 std::string buildCMakeManifest(const std::filesystem::path &outDir,
+                               const std::vector<unicxx::idl::ModuleSpec> &modules,
                                const std::vector<unicxx::idl::GeneratedFile> &outputs) {
     std::vector<std::string> cppHeaders;
     std::vector<std::string> appleHeaders;
     std::vector<std::string> applePrivateHeaders;
     std::vector<std::string> appleSources;
+    std::vector<std::string> appleObjcPrefixes;
     std::vector<std::string> androidSources;
     std::vector<std::string> androidKotlin;
     std::vector<std::string> harmonyHeaders;
     std::vector<std::string> harmonySources;
     std::vector<std::string> harmonyDts;
+
+    std::unordered_set<std::string> seenPrefixes;
+    for (const auto &mod : modules) {
+        const std::string prefix = mod.objcPrefix.empty() ? "UC" : mod.objcPrefix;
+        if (seenPrefixes.insert(prefix).second) {
+            appleObjcPrefixes.push_back(prefix);
+        }
+    }
 
     const auto base = std::filesystem::weakly_canonical(outDir);
     for (const auto &file : outputs) {
@@ -127,6 +137,7 @@ std::string buildCMakeManifest(const std::filesystem::path &outDir,
     emitList("UNICXX_GEN_APPLE_HEADERS", appleHeaders);
     emitList("UNICXX_GEN_APPLE_PRIVATE_HEADERS", applePrivateHeaders);
     emitList("UNICXX_GEN_APPLE_SOURCES", appleSources);
+    emitList("UNICXX_GEN_APPLE_OBJC_PREFIXES", appleObjcPrefixes);
     emitList("UNICXX_GEN_ANDROID_SOURCES", androidSources);
     emitList("UNICXX_GEN_ANDROID_KOTLIN", androidKotlin);
     emitList("UNICXX_GEN_HARMONY_HEADERS", harmonyHeaders);
@@ -284,7 +295,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (!manifestPath.empty()) {
-        const std::string manifest = buildCMakeManifest(outDir, outputs);
+        const std::string manifest = buildCMakeManifest(outDir, modules, outputs);
         if (!writeFileIfChanged(manifestPath, manifest)) {
             std::cerr << "unicxx-idlgen: failed to write manifest: " << manifestPath << "\n";
             return 1;
