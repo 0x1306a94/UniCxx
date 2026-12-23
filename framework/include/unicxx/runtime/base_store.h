@@ -2,6 +2,7 @@
 
 #include "unicxx/platform/main_dispatcher.h"
 #include "unicxx/runtime/serial_queue.h"
+#include "unicxx/runtime/task.h"
 
 #include <cstdint>
 #include <functional>
@@ -34,6 +35,19 @@ class BaseStore : public std::enable_shared_from_this<Derived> {
         });
     }
 
+    // Launches a coroutine serialized on queue_, holding shared_from_this() until completion so
+    // member coroutines can safely use `this` without use-after-free.
+    void launch(Task<void> task) {
+        if (!task.valid()) {
+            return;
+        }
+        spawn(queue_, runGuarded(this->shared_from_this(), std::move(task)));
+    }
+
+    const std::shared_ptr<SerialQueue> &queue() const {
+        return queue_;
+    }
+
     void setStateListener(std::function<void(const State &)> listener) {
         runOnQueue([fn = std::move(listener)](Derived &self) {
             self.stateListener_ = std::move(fn);
@@ -42,6 +56,9 @@ class BaseStore : public std::enable_shared_from_this<Derived> {
     }
 
     void updateState(State nextState) {
+        if (destroyed_) {
+            return;
+        }
         state_ = std::move(nextState);
         emitCurrentState();
     }
@@ -82,6 +99,13 @@ class BaseStore : public std::enable_shared_from_this<Derived> {
     }
 
   private:
+    static Task<void> runGuarded(std::shared_ptr<Derived> guard, Task<void> inner) {
+        if (guard->isDestroyed()) {
+            co_return;
+        }
+        co_await inner;
+    }
+
     void emitCurrentState() {
         if (!stateListener_) {
             return;
@@ -89,13 +113,14 @@ class BaseStore : public std::enable_shared_from_this<Derived> {
         State snapshot = state_;
         auto listener = stateListener_;
         std::weak_ptr<Derived> weakSelf = this->weak_from_this();
-        mainDispatcher_->post([weakSelf, listener = std::move(listener), snapshot = std::move(snapshot)]() {
-            auto self = weakSelf.lock();
-            if (!self || self->destroyed_) {
-                return;
-            }
-            listener(snapshot);
-        });
+        mainDispatcher_->post(
+            [weakSelf, listener = std::move(listener), snapshot = std::move(snapshot)]() {
+                auto self = weakSelf.lock();
+                if (!self || self->destroyed_) {
+                    return;
+                }
+                listener(snapshot);
+            });
     }
 
     std::shared_ptr<SerialQueue> queue_;

@@ -28,6 +28,16 @@ RequestId HttpPipeline::send(HttpRequest request, HttpCallback callback) {
     return proceed(0, std::move(request), std::move(callback));
 }
 
+Task<HttpResponse> HttpPipeline::sendAsync(HttpRequest request,
+                                           std::shared_ptr<SerialQueue> resumeQueue) {
+    auto self = shared_from_this();
+    co_return co_await makeCallbackAwaiter<HttpResponse>(
+        [self, req = std::move(request)](HttpCallback cb) mutable {
+            self->send(std::move(req), std::move(cb));
+        },
+        std::move(resumeQueue));
+}
+
 void HttpPipeline::cancel(RequestId requestId) {
     if (engine_ && requestId != kInvalidRequestId) {
         engine_->cancel(requestId);

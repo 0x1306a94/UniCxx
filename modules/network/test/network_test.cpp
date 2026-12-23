@@ -158,5 +158,67 @@ TEST(NetworkModuleTest, MissingEngineReportsTransportError) {
     EXPECT_FALSE(captured.isTransportOk());
 }
 
+Task<void> runSendAsyncTest(std::shared_ptr<HttpPipeline> pipeline,
+                            std::shared_ptr<SerialQueue> queue,
+                            std::shared_ptr<HttpResponse> output,
+                            std::shared_ptr<std::mutex> mutex,
+                            std::shared_ptr<std::condition_variable> cv,
+                            std::shared_ptr<bool> done) {
+    HttpRequest req;
+    req.method = "GET";
+    req.url = "/api/coro";
+    HttpResponse resp = co_await pipeline->sendAsync(std::move(req), queue);
+    {
+        std::lock_guard<std::mutex> lock(*mutex);
+        *output = std::move(resp);
+        *done = true;
+    }
+    cv->notify_all();
+}
+
+TEST(NetworkModuleTest, SendAsyncWorksWithInterceptorsAndResumesOnSerialQueue) {
+    auto pool = std::make_shared<ThreadPool>(2);
+    auto queue = std::make_shared<SerialQueue>(pool);
+    auto httpEngine = std::make_shared<MockHttpEngine>();
+
+    class TagHeaderInterceptor final : public IHttpInterceptor {
+      public:
+        RequestId intercept(HttpRequest request, NextFn next, HttpCallback callback) override {
+            request.headers["X-Coro"] = "true";
+            return next(std::move(request), std::move(callback));
+        }
+    };
+
+    httpEngine->setHandler([pool](const HttpRequest &req, HttpCallback cb) {
+        pool->submit([req, cb = std::move(cb)]() {
+            HttpResponse resp;
+            resp.statusCode = (req.headers.count("X-Coro") && req.headers.at("X-Coro") == "true") ? 200 : 400;
+            resp.body = R"({"coro":true})";
+            cb(std::move(resp));
+        });
+    });
+
+    auto pipeline = std::make_shared<HttpPipeline>(httpEngine);
+    pipeline->addInterceptor(std::make_shared<TagHeaderInterceptor>());
+
+    auto output = std::make_shared<HttpResponse>();
+    auto mutex = std::make_shared<std::mutex>();
+    auto cv = std::make_shared<std::condition_variable>();
+    auto done = std::make_shared<bool>(false);
+
+    spawn(queue, runSendAsyncTest(pipeline, queue, output, mutex, cv, done));
+
+    {
+        std::unique_lock<std::mutex> lock(*mutex);
+        ASSERT_TRUE(cv->wait_for(lock, std::chrono::seconds(2), [&]() {
+            return *done;
+        }));
+    }
+
+    EXPECT_EQ(output->statusCode, 200);
+    EXPECT_EQ(output->body, R"({"coro":true})");
+    pool->shutdown();
+}
+
 }  // namespace
 }  // namespace unicxx::network

@@ -104,96 +104,92 @@ void DemoStoreImpl::subscribe(std::shared_ptr<DemoObserver> observer) {
 }
 
 void DemoStoreImpl::refresh() {
-    runOnQueue([](DemoStoreImpl &self) {
-        self.logger_->log(logger::LogLevel::Error, "http", "call refresh");
-        auto status = self.currentState().status;
-        if (status == DemoStatus::Loading) {
-            return;
+    launch(refreshAsync());
+}
+
+Task<void> DemoStoreImpl::refreshAsync() {
+    if (logger_) {
+        logger_->log(logger::LogLevel::Debug, "http", "call refresh");
+    }
+    if (currentState().status == DemoStatus::Loading) {
+        co_return;
+    }
+    const uint64_t epoch = nextRefreshEpoch();
+    isLoadingMore_ = false;
+
+    DemoState loading = currentState();
+    loading.status = DemoStatus::Loading;
+    loading.errorMessage = std::nullopt;
+    updateState(std::move(loading));
+
+    network::HttpRequest req;
+    req.method = "GET";
+    req.url = "/api/demo/items?page=1";
+
+    network::HttpResponse resp = co_await pipeline_->sendAsync(std::move(req), queue());
+    if (isDestroyed() || !isEpochCurrent(epoch)) {
+        co_return;
+    }
+
+    auto parsed = parsePageResponse(resp);
+    DemoState updated = currentState();
+    if (parsed.isOk()) {
+        auto page = parsed.takeValue();
+        updated.status = DemoStatus::Ready;
+        updated.items = std::move(page.items);
+        updated.hasMore = page.hasMore;
+        updated.errorMessage = std::nullopt;
+        currentPage_ = 1;
+    } else {
+        if (logger_) {
+            logger_->log(logger::LogLevel::Error, "http", parsed.error().message);
         }
-        const uint64_t epoch = self.nextRefreshEpoch();
-        self.isLoadingMore_ = false;
-
-        DemoState loading = self.currentState();
-        loading.status = DemoStatus::Loading;
-        loading.errorMessage = std::nullopt;
-        self.updateState(std::move(loading));
-
-        std::weak_ptr<DemoStoreImpl> weakSelf = self.weak_from_this();
-        network::HttpRequest req;
-        req.method = "GET";
-        req.url = "/api/demo/items?page=1";
-        self.pipeline_->send(std::move(req), [weakSelf, epoch](network::HttpResponse resp) {
-            auto parsed = parsePageResponse(resp);
-            auto self = weakSelf.lock();
-            if (!self) {
-                return;
-            }
-            if (!parsed) {
-                self->logger_->log(logger::LogLevel::Error, "http", parsed.error().message);
-                return;
-            }
-            self->runOnQueue([epoch, parsed = std::move(parsed)](DemoStoreImpl &s) mutable {
-                if (!s.isEpochCurrent(epoch)) {
-                    return;
-                }
-                DemoState updated = s.currentState();
-                if (parsed.isOk()) {
-                    auto page = parsed.takeValue();
-                    updated.status = DemoStatus::Ready;
-                    updated.items = std::move(page.items);
-                    updated.hasMore = page.hasMore;
-                    updated.errorMessage = std::nullopt;
-                    s.currentPage_ = 1;
-                } else {
-                    updated.status = DemoStatus::Error;
-                    updated.errorMessage = parsed.error().message;
-                }
-                s.updateState(std::move(updated));
-            });
-        });
-    });
+        updated.status = DemoStatus::Error;
+        updated.errorMessage = parsed.error().message;
+    }
+    updateState(std::move(updated));
 }
 
 void DemoStoreImpl::loadMore() {
-    runOnQueue([](DemoStoreImpl &self) {
-        const auto &state = self.currentState();
-        if (state.status == DemoStatus::Loading || self.isLoadingMore_ || !state.hasMore || self.currentPage_ <= 0) {
-            return;
+    launch(loadMoreAsync());
+}
+
+Task<void> DemoStoreImpl::loadMoreAsync() {
+    const auto &state = currentState();
+    if (state.status == DemoStatus::Loading || isLoadingMore_ || !state.hasMore || currentPage_ <= 0) {
+        co_return;
+    }
+
+    const uint64_t epoch = currentRefreshEpoch();
+    const int32_t nextPage = currentPage_ + 1;
+    isLoadingMore_ = true;
+
+    network::HttpRequest req;
+    req.method = "GET";
+    req.url = "/api/demo/items?page=" + std::to_string(nextPage);
+
+    network::HttpResponse resp = co_await pipeline_->sendAsync(std::move(req), queue());
+    if (isDestroyed() || !isEpochCurrent(epoch)) {
+        co_return;
+    }
+
+    isLoadingMore_ = false;
+    auto parsed = parsePageResponse(resp);
+    DemoState updated = currentState();
+    if (parsed.isOk()) {
+        auto page = parsed.takeValue();
+        updated.items.insert(updated.items.end(), std::make_move_iterator(page.items.begin()),
+                             std::make_move_iterator(page.items.end()));
+        updated.hasMore = page.hasMore;
+        updated.errorMessage = std::nullopt;
+        currentPage_ = nextPage;
+    } else {
+        if (logger_) {
+            logger_->log(logger::LogLevel::Error, "http", parsed.error().message);
         }
-
-        const uint64_t epoch = self.currentRefreshEpoch();
-        const int32_t nextPage = self.currentPage_ + 1;
-        self.isLoadingMore_ = true;
-
-        std::weak_ptr<DemoStoreImpl> weakSelf = self.weak_from_this();
-        network::HttpRequest req;
-        req.method = "GET";
-        req.url = "/api/demo/items?page=" + std::to_string(nextPage);
-        self.pipeline_->send(std::move(req), [weakSelf, epoch, nextPage](network::HttpResponse resp) {
-            auto parsed = parsePageResponse(resp);
-            auto self = weakSelf.lock();
-            if (!self)
-                return;
-            self->runOnQueue([epoch, nextPage, parsed = std::move(parsed)](DemoStoreImpl &s) mutable {
-                if (!s.isEpochCurrent(epoch)) {
-                    return;
-                }
-                s.isLoadingMore_ = false;
-                DemoState updated = s.currentState();
-                if (parsed.isOk()) {
-                    auto page = parsed.takeValue();
-                    updated.items.insert(updated.items.end(), std::make_move_iterator(page.items.begin()),
-                                         std::make_move_iterator(page.items.end()));
-                    updated.hasMore = page.hasMore;
-                    updated.errorMessage = std::nullopt;
-                    s.currentPage_ = nextPage;
-                } else {
-                    updated.errorMessage = parsed.error().message;
-                }
-                s.updateState(std::move(updated));
-            });
-        });
-    });
+        updated.errorMessage = parsed.error().message;
+    }
+    updateState(std::move(updated));
 }
 
 void DemoStoreImpl::saveNote(const std::string &note) {

@@ -1,10 +1,15 @@
 #pragma once
 
 #include "unicxx/network/http_engine.h"
+#include "unicxx/runtime/task.h"
 
 #include <functional>
 #include <memory>
 #include <vector>
+
+namespace unicxx {
+class SerialQueue;
+}
 
 namespace unicxx::logger {
 class ILogger;
@@ -29,6 +34,8 @@ class HttpPipeline : public std::enable_shared_from_this<HttpPipeline> {
     void addInterceptor(std::shared_ptr<IHttpInterceptor> interceptor);
 
     RequestId send(HttpRequest request, HttpCallback callback);
+    Task<HttpResponse> sendAsync(HttpRequest request,
+                                 std::shared_ptr<SerialQueue> resumeQueue = nullptr);
     void cancel(RequestId requestId);
 
   private:

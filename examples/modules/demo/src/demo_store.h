@@ -52,6 +52,8 @@ class DemoStoreImpl final : public DemoStore,
                   std::shared_ptr<logger::ILogger> logger);
 
     void init();
+    Task<void> refreshAsync();
+    Task<void> loadMoreAsync();
 
     std::shared_ptr<network::HttpPipeline> pipeline_;
     std::shared_ptr<storage::ISecureStorage> storage_;
