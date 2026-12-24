@@ -2,6 +2,8 @@
 
 #include "refund/refund_json.h"
 #include "refund/refund_observer.h"
+#include "refund_repository.h"
+#include "unicxx/biz_network/biz_http_client.h"
 #include "unicxx/network/http_pipeline.h"
 
 #include <gtest/gtest.h>
@@ -198,7 +200,8 @@ TEST(RefundControllerTest, LoadDetailAutoQuoteToggleAndSubmitFlow) {
     });
 
     auto pipeline = std::make_shared<network::HttpPipeline>(engine);
-    auto controller = RefundControllerImpl::create("ORD-99", queue, dispatcher, pipeline);
+    auto repository = std::make_shared<HttpRefundRepository>(pipeline);
+    auto controller = RefundControllerImpl::create("ORD-99", queue, dispatcher, repository);
     auto observer = std::make_shared<RecordingRefundObserver>();
     controller->subscribe(observer);
 
@@ -276,7 +279,8 @@ TEST(RefundControllerTest, RapidChangeCancelsAndDiscardsStaleQuoteByEpoch) {
     });
 
     auto pipeline = std::make_shared<network::HttpPipeline>(engine);
-    auto controller = RefundControllerImpl::create("ORD-100", queue, dispatcher, pipeline);
+    auto repository = std::make_shared<HttpRefundRepository>(pipeline);
+    auto controller = RefundControllerImpl::create("ORD-100", queue, dispatcher, repository);
     auto observer = std::make_shared<RecordingRefundObserver>();
     controller->subscribe(observer);
 
@@ -333,7 +337,8 @@ TEST(RefundControllerTest, ReleaseAutomaticallyCancelsInFlightQuoteAndIgnoresLat
     });
 
     auto pipeline = std::make_shared<network::HttpPipeline>(engine);
-    auto controller = RefundControllerImpl::create("ORD-102", queue, dispatcher, pipeline);
+    auto repository = std::make_shared<HttpRefundRepository>(pipeline);
+    auto controller = RefundControllerImpl::create("ORD-102", queue, dispatcher, repository);
     auto observer = std::make_shared<RecordingRefundObserver>();
     controller->subscribe(observer);
 
@@ -388,7 +393,8 @@ TEST(RefundControllerTest, SubmitFailurePreservesFormAndAllowsRetry) {
     });
 
     auto pipeline = std::make_shared<network::HttpPipeline>(engine);
-    auto controller = RefundControllerImpl::create("ORD-101", queue, dispatcher, pipeline);
+    auto repository = std::make_shared<HttpRefundRepository>(pipeline);
+    auto controller = RefundControllerImpl::create("ORD-101", queue, dispatcher, repository);
     auto observer = std::make_shared<RecordingRefundObserver>();
     controller->subscribe(observer);
 
@@ -417,6 +423,62 @@ TEST(RefundControllerTest, SubmitFailurePreservesFormAndAllowsRetry) {
     controller->submit("retry note");
     ASSERT_TRUE(observer->waitSubmitted());
     EXPECT_EQ(observer->submittedRefundNos()[0], "RF-RETRY-OK");
+
+    controller.reset();
+    flushQueue(queue);
+    pool->shutdown();
+}
+
+TEST(RefundControllerTest, BizNetworkPipelineInjectsTokenAcrossRefundRepositoryRequests) {
+    auto pool = std::make_shared<ThreadPool>(2);
+    auto queue = std::make_shared<SerialQueue>(pool);
+    auto dispatcher = std::make_shared<InlineMainDispatcher>();
+    auto engine = std::make_shared<MockHttpEngine>();
+
+    std::atomic<int> tokenFetches{0};
+    std::vector<std::string> authHeaders;
+    std::mutex authMutex;
+
+    engine->setHandler([&](const network::HttpRequest &request, network::HttpCallback callback) {
+        pool->submit([&, request, callback = std::move(callback)]() {
+            network::HttpResponse response;
+            response.statusCode = 200;
+            if (request.url == biz_network::kDefaultTokenUrl) {
+                tokenFetches.fetch_add(1);
+                response.body = R"({"uuid":"refund-demo-token-uuid"})";
+            } else if (request.url.find("refund_detail") != std::string::npos) {
+                {
+                    std::lock_guard<std::mutex> lock(authMutex);
+                    authHeaders.push_back(request.headers.at("Authorization"));
+                }
+                response.body = sampleDetailJson();
+            } else if (request.url.find("refund_quote") != std::string::npos) {
+                {
+                    std::lock_guard<std::mutex> lock(authMutex);
+                    authHeaders.push_back(request.headers.at("Authorization"));
+                }
+                response.body = R"({"fee_cents":2000,"refund_amount_cents":18000})";
+            }
+            callback(std::move(response));
+        });
+    });
+
+    auto pipeline = biz_network::createBizHttpPipeline(engine);
+    auto repository = std::make_shared<HttpRefundRepository>(pipeline);
+    auto controller = RefundControllerImpl::create("ORD-200", queue, dispatcher, repository);
+    auto observer = std::make_shared<RecordingRefundObserver>();
+    controller->subscribe(observer);
+
+    controller->load();
+    ASSERT_TRUE(observer->waitState([](const RefundState &state) {
+        return state.pageStatus == RefundPageStatus::Ready && !state.isQuoting &&
+            state.refundAmountCents.has_value();
+    }));
+
+    EXPECT_EQ(tokenFetches.load(), 1);
+    ASSERT_EQ(authHeaders.size(), 2u);
+    EXPECT_EQ(authHeaders[0], "Bearer refund-demo-token-uuid");
+    EXPECT_EQ(authHeaders[1], "Bearer refund-demo-token-uuid");
 
     controller.reset();
     flushQueue(queue);

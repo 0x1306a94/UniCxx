@@ -1,10 +1,8 @@
 #include "refund_controller.h"
 
-#include "refund/refund_json.h"
 #include "refund/refund_observer.h"
+#include "unicxx/biz_network/biz_http_client.h"
 #include "unicxx/logger/logger.h"
-#include "unicxx/network/http_pipeline.h"
-#include "unicxx/runtime/result.h"
 
 #include <algorithm>
 #include <string>
@@ -12,143 +10,14 @@
 
 namespace unicxx::mod::refund {
 
-namespace {
-
-constexpr const char *kRefundDetailUrl = "https://httpbin.org/post?action=refund_detail";
-constexpr const char *kRefundQuoteUrl = "https://httpbin.org/post?action=refund_quote";
-constexpr const char *kRefundSubmitUrl = "https://httpbin.org/post?action=refund_submit";
-
-struct RefundDetailPayload {
-    std::vector<RefundTicketItem> tickets;
-    std::vector<RefundReasonOption> reasons;
-};
-
-struct RefundQuotePayload {
-    int64_t feeCents = 0;
-    int64_t refundAmountCents = 0;
-};
-
-template <typename T>
-network::HttpRequest makeJsonPostRequest(const std::string &url, const T &body) {
-    network::HttpRequest request;
-    request.method = "POST";
-    request.url = url;
-    request.headers["Content-Type"] = "application/json";
-    request.body = toJsonString(body);
-    return request;
-}
-
-template <typename T>
-Result<T> parseHttpResponseJson(const network::HttpResponse &response) {
-    if (!response.isTransportOk()) {
-        return Result<T>::err(BizError{-1, response.transportError});
-    }
-    if (!response.isHttpSuccess()) {
-        return Result<T>::err(
-            BizError{response.statusCode, "HTTP " + std::to_string(response.statusCode)});
-    }
-    return fromJsonString<T>(response.body);
-}
-
-Result<RefundDetailPayload> parseDetailResponse(const network::HttpResponse &response) {
-    auto parsed = parseHttpResponseJson<RefundDetailResponse>(response);
-    if (!parsed.isOk()) {
-        return Result<RefundDetailPayload>::err(parsed.error());
-    }
-    auto doc = parsed.takeValue();
-    RefundDetailPayload payload;
-
-    if (doc.tickets.has_value() && doc.reasons.has_value()) {
-        for (auto &item : *doc.tickets) {
-            if (!item.ticketId.empty()) {
-                payload.tickets.push_back(std::move(item));
-            }
-        }
-        for (auto &option : *doc.reasons) {
-            if (!option.code.empty()) {
-                payload.reasons.push_back(std::move(option));
-            }
-        }
-        return Result<RefundDetailPayload>::ok(std::move(payload));
-    }
-
-    if (doc.json.has_value()) {
-        payload.tickets = {
-            RefundTicketItem{"TK-001", "张三", "05车 03A · 二等座", 19900, true},
-            RefundTicketItem{"TK-002", "李四", "05车 03B · 二等座", 19900, true},
-            RefundTicketItem{"TK-003", "王五（已检票）", "05车 03C · 二等座", 9950, false},
-        };
-        payload.reasons = {
-            RefundReasonOption{"schedule_change", "行程变更（10% 手续费）", 10},
-            RefundReasonOption{"personal", "个人原因（20% 手续费）", 20},
-            RefundReasonOption{"train_delay", "列车晚点 / 停运（免手续费）", 0},
-        };
-        return Result<RefundDetailPayload>::ok(std::move(payload));
-    }
-
-    return Result<RefundDetailPayload>::err(BizError{-3, "Missing detail fields in response"});
-}
-
-Result<RefundQuotePayload> parseQuoteResponse(const network::HttpResponse &response) {
-    auto parsed = parseHttpResponseJson<RefundQuoteResponse>(response);
-    if (!parsed.isOk()) {
-        return Result<RefundQuotePayload>::err(parsed.error());
-    }
-    const auto &doc = parsed.value();
-
-    if (doc.refundAmountCents.has_value() && doc.feeCents.has_value()) {
-        return Result<RefundQuotePayload>::ok(
-            RefundQuotePayload{*doc.feeCents, *doc.refundAmountCents});
-    }
-
-    if (doc.json.has_value()) {
-        const int64_t paidCents = doc.json->paidCents;
-        const int32_t feeRate = doc.json->feeRatePercent;
-        RefundQuotePayload payload;
-        payload.feeCents = (paidCents * feeRate) / 100;
-        payload.refundAmountCents = std::max<int64_t>(0, paidCents - payload.feeCents);
-        return Result<RefundQuotePayload>::ok(payload);
-    }
-
-    return Result<RefundQuotePayload>::err(BizError{-3, "Missing quote fields in response"});
-}
-
-Result<std::string> parseSubmitResponse(const network::HttpResponse &response,
-                                        const std::string &orderId) {
-    auto parsed = parseHttpResponseJson<RefundSubmitResponse>(response);
-    if (!parsed.isOk()) {
-        return Result<std::string>::err(parsed.error());
-    }
-    auto doc = parsed.takeValue();
-
-    if (doc.refundNo.has_value() && !doc.refundNo->empty()) {
-        return Result<std::string>::ok(std::move(*doc.refundNo));
-    }
-
-    if (doc.json.has_value()) {
-        std::string suffix = "0001";
-        if (doc.headers.has_value()) {
-            if (auto it = doc.headers->find("X-Amzn-Trace-Id");
-                it != doc.headers->end() && it->second.size() >= 6) {
-                suffix = it->second.substr(it->second.size() - 6);
-            }
-        }
-        return Result<std::string>::ok("RF-" + orderId + "-" + suffix);
-    }
-
-    return Result<std::string>::err(BizError{-3, "Missing refund_no in response"});
-}
-
-}  // namespace
-
 std::shared_ptr<RefundControllerImpl> RefundControllerImpl::create(
     std::string orderId,
     std::shared_ptr<SerialQueue> queue,
     std::shared_ptr<IMainDispatcher> mainDispatcher,
-    std::shared_ptr<network::HttpPipeline> pipeline,
+    std::shared_ptr<IRefundRepository> repository,
     std::shared_ptr<logger::ILogger> logger) {
     auto impl = std::shared_ptr<RefundControllerImpl>(new RefundControllerImpl(
-        std::move(orderId), std::move(queue), std::move(mainDispatcher), std::move(pipeline),
+        std::move(orderId), std::move(queue), std::move(mainDispatcher), std::move(repository),
         std::move(logger)));
     return wrapLifetime(std::move(impl));
 }
@@ -156,11 +25,11 @@ std::shared_ptr<RefundControllerImpl> RefundControllerImpl::create(
 RefundControllerImpl::RefundControllerImpl(std::string orderId,
                                            std::shared_ptr<SerialQueue> queue,
                                            std::shared_ptr<IMainDispatcher> mainDispatcher,
-                                           std::shared_ptr<network::HttpPipeline> pipeline,
+                                           std::shared_ptr<IRefundRepository> repository,
                                            std::shared_ptr<logger::ILogger> logger)
     : StateController(std::move(queue), std::move(mainDispatcher))
     , orderId_(std::move(orderId))
-    , pipeline_(std::move(pipeline))
+    , repository_(std::move(repository))
     , logger_(std::move(logger)) {
     mutableState().orderId = orderId_;
 }
@@ -171,15 +40,15 @@ void RefundControllerImpl::onDispose() {
 }
 
 void RefundControllerImpl::subscribe(std::shared_ptr<RefundObserver> observer) {
-    runOnQueue([obs = observer](RefundControllerImpl &self) mutable {
-        self.observer_ = std::move(obs);
+    runOnQueue([observer](RefundControllerImpl &self) mutable {
+        self.observer_ = std::move(observer);
     });
     if (!observer) {
         setStateListener(nullptr);
         return;
     }
-    setStateListener([obs = std::move(observer)](const RefundState &state) {
-        obs->onStateChanged(state);
+    setStateListener([observer = std::move(observer)](const RefundState &state) {
+        observer->onStateChanged(state);
     });
 }
 
@@ -203,16 +72,11 @@ Task<void> RefundControllerImpl::loadAsync() {
     recomputeCanSubmitLocked(loading);
     updateState(std::move(loading));
 
-    RefundDetailRequest body;
-    body.action = "refund_detail";
-    body.orderId = orderId_;
-    network::HttpResponse response =
-        co_await pipeline_->sendAsync(makeJsonPostRequest(kRefundDetailUrl, body), queue());
+    Result<RefundDetailPayload> parsed = co_await repository_->fetchDetail(orderId_, queue());
     if (isDisposed() || !isEpochCurrent(epoch)) {
         co_return;
     }
 
-    auto parsed = parseDetailResponse(response);
     if (!parsed.isOk()) {
         if (logger_) {
             logger_->log(logger::LogLevel::Error, "refund",
@@ -262,8 +126,8 @@ void RefundControllerImpl::toggleTicket(const std::string &ticketId) {
         }
 
         auto ticketIt = std::find_if(state.tickets.begin(), state.tickets.end(),
-                                     [&](const RefundTicketItem &t) {
-                                         return t.ticketId == ticketId;
+                                     [&](const RefundTicketItem &ticket) {
+                                         return ticket.ticketId == ticketId;
                                      });
         if (ticketIt == state.tickets.end()) {
             return;
@@ -274,9 +138,10 @@ void RefundControllerImpl::toggleTicket(const std::string &ticketId) {
         }
 
         RefundState next = state;
-        auto selIt = std::find(next.selectedTicketIds.begin(), next.selectedTicketIds.end(), ticketId);
-        if (selIt != next.selectedTicketIds.end()) {
-            next.selectedTicketIds.erase(selIt);
+        auto selectedIt =
+            std::find(next.selectedTicketIds.begin(), next.selectedTicketIds.end(), ticketId);
+        if (selectedIt != next.selectedTicketIds.end()) {
+            next.selectedTicketIds.erase(selectedIt);
         } else {
             next.selectedTicketIds.push_back(ticketId);
         }
@@ -300,8 +165,8 @@ void RefundControllerImpl::selectReason(const std::string &reasonCode) {
         }
         const bool exists =
             std::any_of(state.reasons.begin(), state.reasons.end(),
-                        [&](const RefundReasonOption &r) {
-                            return r.code == reasonCode;
+                        [&](const RefundReasonOption &reason) {
+                            return reason.code == reasonCode;
                         });
         if (!exists) {
             return;
@@ -350,22 +215,21 @@ Task<void> RefundControllerImpl::quoteAsync(uint64_t quoteEpoch) {
     recomputeCanSubmitLocked(quoting);
     updateState(std::move(quoting));
 
-    RefundQuoteRequest body;
-    body.action = "refund_quote";
-    body.orderId = orderId_;
-    body.ticketIds = currentState().selectedTicketIds;
-    body.reasonCode = currentState().selectedReasonCode;
-    body.paidCents = paidCents;
-    body.feeRatePercent = feeRatePercent;
+    RefundQuoteRequest request;
+    request.action = "refund_quote";
+    request.orderId = orderId_;
+    request.ticketIds = currentState().selectedTicketIds;
+    request.reasonCode = currentState().selectedReasonCode;
+    request.paidCents = paidCents;
+    request.feeRatePercent = feeRatePercent;
 
-    network::HttpResponse response = co_await pipeline_->sendAsync(
-        makeJsonPostRequest(kRefundQuoteUrl, body), queue(), &inFlightQuoteReqId_);
+    Result<RefundQuotePayload> parsed =
+        co_await repository_->quote(request, queue(), &inFlightQuoteReqId_);
     if (isDisposed() || quoteEpoch != quoteEpoch_) {
         co_return;
     }
     inFlightQuoteReqId_ = network::kInvalidRequestId;
 
-    auto parsed = parseQuoteResponse(response);
     RefundState next = currentState();
     next.isQuoting = false;
     if (parsed.isOk()) {
@@ -415,22 +279,20 @@ Task<void> RefundControllerImpl::submitAsync(std::string remark) {
     recomputeCanSubmitLocked(submitting);
     updateState(std::move(submitting));
 
-    RefundSubmitRequest body;
-    body.action = "refund_submit";
-    body.orderId = orderId_;
-    body.ticketIds = currentState().selectedTicketIds;
-    body.reasonCode = currentState().selectedReasonCode;
-    body.remark = remark;
-    body.refundAmountCents = *currentState().refundAmountCents;
-    body.feeCents = currentState().feeCents.value_or(0);
+    RefundSubmitRequest request;
+    request.action = "refund_submit";
+    request.orderId = orderId_;
+    request.ticketIds = currentState().selectedTicketIds;
+    request.reasonCode = currentState().selectedReasonCode;
+    request.remark = remark;
+    request.refundAmountCents = *currentState().refundAmountCents;
+    request.feeCents = currentState().feeCents.value_or(0);
 
-    network::HttpResponse response =
-        co_await pipeline_->sendAsync(makeJsonPostRequest(kRefundSubmitUrl, body), queue());
+    Result<std::string> parsed = co_await repository_->submit(request, queue());
     if (isDisposed()) {
         co_return;
     }
 
-    auto parsed = parseSubmitResponse(response, orderId_);
     RefundState next = currentState();
     next.isSubmitting = false;
     if (parsed.isOk()) {
@@ -455,7 +317,7 @@ Task<void> RefundControllerImpl::submitAsync(std::string remark) {
 
 void RefundControllerImpl::cancelInFlightQuoteLocked() {
     if (inFlightQuoteReqId_ != network::kInvalidRequestId) {
-        pipeline_->cancel(inFlightQuoteReqId_);
+        repository_->cancel(inFlightQuoteReqId_);
         inFlightQuoteReqId_ = network::kInvalidRequestId;
     }
 }
@@ -490,29 +352,31 @@ int32_t RefundControllerImpl::selectedFeeRatePercentLocked() const {
 }
 
 void RefundControllerImpl::emitToastLocked(std::string message) {
-    auto obs = observer_;
-    if (!obs) {
+    auto observer = observer_;
+    if (!observer) {
         return;
     }
-    postToMain([obs = std::move(obs), msg = std::move(message)]() {
-        obs->onToast(msg);
+    postToMain([observer = std::move(observer), message = std::move(message)]() {
+        observer->onToast(message);
     });
 }
 
 void RefundControllerImpl::emitSubmitSucceededLocked(std::string refundNo) {
-    auto obs = observer_;
-    if (!obs) {
+    auto observer = observer_;
+    if (!observer) {
         return;
     }
-    postToMain([obs = std::move(obs), id = std::move(refundNo)]() {
-        obs->onSubmitSucceeded(id);
+    postToMain([observer = std::move(observer), refundNo = std::move(refundNo)]() {
+        observer->onSubmitSucceeded(refundNo);
     });
 }
 
 std::shared_ptr<RefundController> RefundController::create(const std::string &orderId) {
     auto queue = std::make_shared<SerialQueue>(ThreadPool::shared());
+    auto repository =
+        std::make_shared<HttpRefundRepository>(biz_network::defaultBizHttpPipeline());
     return RefundControllerImpl::create(orderId, std::move(queue), IMainDispatcher::current(),
-                                        network::defaultHttpPipeline(), logger::defaultLogger());
+                                        std::move(repository), logger::defaultLogger());
 }
 
 }  // namespace unicxx::mod::refund

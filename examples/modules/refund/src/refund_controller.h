@@ -2,6 +2,7 @@
 
 #include "refund/refund_controller.h"
 #include "refund/refund_state.h"
+#include "refund_repository.h"
 #include "unicxx/network/http_engine.h"
 #include "unicxx/runtime/state_controller.h"
 
@@ -13,10 +14,6 @@ namespace unicxx::logger {
 class ILogger;
 }
 
-namespace unicxx::network {
-class HttpPipeline;
-}
-
 namespace unicxx::mod::refund {
 
 class RefundControllerImpl final : public RefundController,
@@ -26,7 +23,7 @@ class RefundControllerImpl final : public RefundController,
         std::string orderId,
         std::shared_ptr<SerialQueue> queue,
         std::shared_ptr<IMainDispatcher> mainDispatcher,
-        std::shared_ptr<network::HttpPipeline> pipeline,
+        std::shared_ptr<IRefundRepository> repository,
         std::shared_ptr<logger::ILogger> logger = nullptr);
 
     void subscribe(std::shared_ptr<RefundObserver> observer) override;
@@ -42,7 +39,7 @@ class RefundControllerImpl final : public RefundController,
     RefundControllerImpl(std::string orderId,
                          std::shared_ptr<SerialQueue> queue,
                          std::shared_ptr<IMainDispatcher> mainDispatcher,
-                         std::shared_ptr<network::HttpPipeline> pipeline,
+                         std::shared_ptr<IRefundRepository> repository,
                          std::shared_ptr<logger::ILogger> logger);
 
     Task<void> loadAsync();
@@ -59,7 +56,7 @@ class RefundControllerImpl final : public RefundController,
     void emitSubmitSucceededLocked(std::string refundNo);
 
     std::string orderId_;
-    std::shared_ptr<network::HttpPipeline> pipeline_;
+    std::shared_ptr<IRefundRepository> repository_;
     std::shared_ptr<logger::ILogger> logger_;
     std::shared_ptr<RefundObserver> observer_;
     uint64_t quoteEpoch_ = 0;
