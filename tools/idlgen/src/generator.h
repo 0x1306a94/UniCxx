@@ -30,6 +30,8 @@ std::string resolveObjcTypeName(const ModuleSpec &module, std::string_view typeN
 
 std::unique_ptr<ICodeGenerator> createCppGenerator();
 std::unique_ptr<ICodeGenerator> createAndroidGenerator();
+std::unique_ptr<ICodeGenerator> createAndroidKotlinGenerator();
+std::unique_ptr<ICodeGenerator> createAndroidJniGenerator();
 std::unique_ptr<ICodeGenerator> createAppleGenerator();
 std::unique_ptr<ICodeGenerator> createHarmonyGenerator();
 std::unique_ptr<ICodeGenerator> createHarmonyArkTsGenerator();

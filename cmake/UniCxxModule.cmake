@@ -1,5 +1,7 @@
 include_guard(GLOBAL)
 
+get_filename_component(UNICXX_ROOT_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
 function(_unicxx_to_pascal_case INPUT OUTPUT_VAR)
   string(REPLACE "-" "_" _normalized "${INPUT}")
   string(REPLACE "_" ";" _parts "${_normalized}")
@@ -162,7 +164,7 @@ function(unicxx_ensure_idlgen OUT_BIN)
     return()
   endif()
 
-  set(_idlgen_src "${CMAKE_SOURCE_DIR}/tools/idlgen")
+  set(_idlgen_src "${UNICXX_ROOT_DIR}/tools/idlgen")
   set(_idlgen_build "${CMAKE_BINARY_DIR}/_host_idlgen")
 
   set(_gen_args "")
@@ -283,7 +285,7 @@ function(unicxx_add_module)
 
     set(_idl_targets "cpp")
     if(ANDROID)
-      set(_idl_targets "cpp,android")
+      set(_idl_targets "cpp,android-jni")
     elseif(OHOS)
       set(_idl_targets "cpp,harmony-napi")
     elseif(APPLE)
@@ -302,8 +304,11 @@ function(unicxx_add_module)
       message(FATAL_ERROR "unicxx-idlgen failed for ${_idl_file} (exit ${_gen_rc})")
     endif()
 
-    # Re-run configure automatically whenever the IDL file changes
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_idl_file}")
+    # Re-run configure automatically whenever the IDL file or idlgen binary changes
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      "${_idl_file}"
+      "${_idlgen_bin}"
+    )
 
     include("${_manifest}")
     unicxx_record_generated_files(
@@ -512,7 +517,7 @@ function(unicxx_discover_modules)
   set(_normalized_dirs "")
   foreach(_raw_dir IN LISTS DISC_DIRS)
     if(NOT _raw_dir STREQUAL "")
-      get_filename_component(_abs_dir "${_raw_dir}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
+      get_filename_component(_abs_dir "${_raw_dir}" ABSOLUTE BASE_DIR "${UNICXX_ROOT_DIR}")
       if(NOT EXISTS "${_abs_dir}")
         message(FATAL_ERROR "UniCxx module directory does not exist: ${_abs_dir}")
       endif()
@@ -678,6 +683,11 @@ function(unicxx_configure_shared_target)
       -Wl,--gc-sections
       -Wl,--exclude-libs,ALL
     )
+    if(ANDROID)
+      target_link_options(${CFG_TARGET} PRIVATE
+        -Wl,-z,max-page-size=16384
+      )
+    endif()
     if(CFG_EXPORT_MAP)
       target_link_options(${CFG_TARGET} PRIVATE
         "-Wl,--version-script=${CFG_EXPORT_MAP}"

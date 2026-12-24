@@ -1,3 +1,5 @@
+#include "unicxx/platform/harmony/harmony_napi_helper.h"
+
 #include <napi/native_api.h>
 
 namespace unicxx::registry {
@@ -5,6 +7,8 @@ napi_value RegisterAllNapiModules(napi_env env, napi_value unicxxExports);
 }
 
 static napi_value Init(napi_env env, napi_value exports) {
+    unicxx::initHarmonyMainDispatcher(env);
+
     napi_value unicxxNamespace = nullptr;
     napi_create_object(env, &unicxxNamespace);
     napi_set_named_property(env, exports, "unicxx", unicxxNamespace);

@@ -1,0 +1,4 @@
+/build
+/.cxx
+.unicxx_android_manifest.txt
+/src/main/generated

@@ -156,3 +156,11 @@ class NapiThreadSafeCallback {
 };
 
 }  // namespace unicxx::bridge
+
+namespace unicxx {
+
+// Binds the process-wide HarmonyOS IMainDispatcher to the ArkTS main thread via N-API TSFN.
+// Should be called once during N-API module Init(env, exports) on the ArkTS main thread.
+bool initHarmonyMainDispatcher(napi_env env);
+
+}  // namespace unicxx

@@ -12,6 +12,7 @@ extern "C" __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM *vm, vo
     if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK || env == nullptr) {
         return JNI_ERR;
     }
+    unicxx::bridge::JniRuntime::runOnLoadHooks(env);
     if (!unicxx::registry::RegisterAllJniModules(env)) {
         return JNI_ERR;
     }

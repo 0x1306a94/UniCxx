@@ -2,8 +2,8 @@
   "apiType": "stageMode",
   "buildOption": {
     "externalNativeOptions": {
-      "path": "../../CMakeLists.txt",
-      "arguments": "@UNICXX_CMAKE_ARGS@",
+      "path": "../../targets/mobile/CMakeLists.txt",
+      "arguments": "-DOHOS_STL=c++_static",
       "cppFlags": ""
     }
   },
@@ -11,7 +11,7 @@
     {
       "name": "release",
       "externalNativeOptions": {
-        "arguments": "-DCMAKE_BUILD_TYPE=Release @UNICXX_CMAKE_ARGS@"
+        "arguments": "-DCMAKE_BUILD_TYPE=Release -DOHOS_STL=c++_static"
       },
       "arkOptions": {
         "obfuscation": {
@@ -36,7 +36,7 @@
     {
       "name": "debug",
       "externalNativeOptions": {
-        "arguments": "-DCMAKE_BUILD_TYPE=RelWithDebInfo @UNICXX_CMAKE_ARGS@"
+        "arguments": "-DCMAKE_BUILD_TYPE=RelWithDebInfo -DOHOS_STL=c++_static"
       },
       "nativeLib": {
         "debugSymbol": {

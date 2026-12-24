@@ -1,0 +1,4 @@
+-keep class io.unicxx.** { *; }
+-keep class io.libunicxx.AndroidHttpBridge { *; }
+-keep class io.libunicxx.AndroidMainDispatcher { *; }
+-keep class io.libunicxx.UniCxx { *; }

@@ -18,12 +18,12 @@
 ```text
 UniCxx/
 ├── CMakeLists.txt                   # 顶层构建：C++20、depctl 依赖接入、多目录模块自动发现
-├── Makefile                         # 常用构建与脚手架入口（host / xcode / harmony-prepare / clean）
+├── Makefile                         # 常用构建与脚手架入口（host / xcode / harmony-prepare / android-prepare / clean）
 ├── DEPS                             # depctl 依赖清单（nlohmann_json、googletest）
 ├── cmake/UniCxxModule.cmake         # 统一模块扫描、平台源码分拣、IDL 触发与显式注册宏
 ├── tools/
 │   ├── idlgen/                      # C++20 Host IDL 编译器（unicxx-idlgen）
-│   └── scripts/prepare_harmony.sh   # 鸿蒙 ArkTS 声明/胶水与 build-profile.json5 原地生成脚本
+│   └── scripts/prepare_mobile.sh    # Android / 鸿蒙语言胶水与 build_tools/<platform>_config.cmake 生成脚本
 ├── framework/                       # 运行时底座（Result、ThreadPool/SerialQueue、Task<T> 协程、StateController、EventBus、IMainDispatcher）
 ├── modules/                         # 框架自带官方能力模块
 │   ├── logger/                      # ILogger + defaultLogger() + 五平台原生实现
@@ -31,7 +31,8 @@ UniCxx/
 │   └── network/                     # IHttpEngine + HttpPipeline(send/sendAsync) + IHttpInterceptor + defaultHttpPipeline() + Apple(NSURLSession) / Harmony(RCP) 实现
 ├── examples/modules/                # 外部业务模块目录示例
 │   └── refund/                      # 退票申请页完整示例（详情加载、联动试算防竞态、提交与一次性事件回调）
-├── targets/                         # android / apple / harmony / host 产物聚合入口
+├── targets/                         # android / apple / harmony / host / mobile 产物聚合与入口
+├── android_shell/                   # Android Studio 壳工程（libunicxx AAR + app 示例）
 └── harmony_shell/                   # DevEco Studio 鸿蒙壳工程（libunicxx HAR + entry 示例页）
 ```
 
@@ -57,8 +58,8 @@ UniCxx/
 
 - `build*/generated/cpp/<module>/`：按类型拆分的 C++ 头文件（优先前向声明）。
 - `build*/generated/apple/unicxx/<module>/`：Objective-C++ 头文件与实现（统一 `@import` / 模块化 Headers，打包进 `UniCxx.framework`）。
-- `build*/generated/android/<package>/` 与 `jni/`：按 Java 包路径生成的 Kotlin 胶水及 JNI 入口。
-- `harmony_shell/libunicxx/src/main/cpp/types/libunicxx/generated/Index.d.ts` 与 `ets/generated/Index.ets`：统一的 `export declare namespace unicxx` 声明与 ArkTS 导出（由 `make harmony-prepare` 生成）。
+- `android_shell/libunicxx/src/main/generated/java/<package>/`：Android Kotlin 胶水（由 `make android-prepare` 生成）；JNI 入口在构建期生成到 `.cxx/.../generated/android/jni/`。
+- `harmony_shell/libunicxx/src/main/cpp/types/libunicxx/generated/Index.d.ts`：统一的 `export declare namespace unicxx` 声明（由 `make harmony-prepare` 生成）。
 
 ## 快速开始
 
@@ -83,13 +84,17 @@ make xcode
 open build_xcode/UniCxx.xcodeproj
 ```
 
-### 4. 鸿蒙（HarmonyOS / DevEco Studio）开发
+### 4. 鸿蒙（HarmonyOS / DevEco Studio）与 Android（Android Studio）开发
 
 ```bash
+# 鸿蒙
 make harmony-prepare
+
+# Android
+make android-prepare
 ```
 
-该命令会构建 Host `unicxx-idlgen`，并在 `harmony_shell/libunicxx/` 原地生成 `generated/Index.d.ts`、`generated/Index.ets` 以及带正确 CMake 参数的 `build-profile.json5`。随后直接用 DevEco Studio 打开 `harmony_shell/` 即可编译运行（支持通过 `MODULE_DIRS="..." ENABLED_MODULES="..." make harmony-prepare` 定制模块集合）。
+上述命令会构建 Host `unicxx-idlgen`，生成 `build_tools/<platform>_config.cmake`（供统一的 `targets/mobile/CMakeLists.txt` 入口加载）及对应端的语言声明/胶水代码。随后直接用 DevEco Studio 打开 `harmony_shell/` 或用 Android Studio 打开 `android_shell/` 即可编译运行（均支持通过 `MODULE_DIRS="..." ENABLED_MODULES="..."` 定制模块集合）。
 
 ### 5. 接入多个模块目录与模块裁剪
 

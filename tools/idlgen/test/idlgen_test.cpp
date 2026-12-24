@@ -106,8 +106,26 @@ TEST(IdlGenTest, ParsesValidIdlAndSplitsGeneratedFilesPerType) {
               std::string::npos);
     EXPECT_NE(androidMap["android/jni/order_list_store_jni.cpp"].find("nativeDispose"),
               std::string::npos);
+    EXPECT_NE(androidMap["android/jni/order_list_store_jni.cpp"].find("fromJavaOrderListObserver"),
+              std::string::npos);
     EXPECT_NE(androidMap["android/jni/order_jni_register.cpp"].find("RegisterOrderJni"),
               std::string::npos);
+    EXPECT_NE(androidMap["android/jni/order_jni_register.cpp"].find("class JniOrderListObserver"),
+              std::string::npos);
+    EXPECT_NE(androidMap["android/jni/order_jni_register.cpp"].find("toJavaOrderListState"),
+              std::string::npos);
+    EXPECT_NE(androidMap["android/jni/order_jni_register.cpp"].find("\"isRefreshing\""),
+              std::string::npos);
+
+    auto androidKotlinMap = indexByPath(createAndroidKotlinGenerator()->generate(parsed.module));
+    ASSERT_EQ(androidKotlinMap.size(), 5u);
+    ASSERT_TRUE(androidKotlinMap.contains("io/unicxx/order/OrderAction.kt"));
+    ASSERT_TRUE(androidKotlinMap.contains("io/unicxx/order/OrderListStore.kt"));
+
+    auto androidJniMap = indexByPath(createAndroidJniGenerator()->generate(parsed.module));
+    ASSERT_EQ(androidJniMap.size(), 2u);
+    ASSERT_TRUE(androidJniMap.contains("android/jni/order_list_store_jni.cpp"));
+    ASSERT_TRUE(androidJniMap.contains("android/jni/order_jni_register.cpp"));
 
     // Apple: under apple/unicxx/<module>/
     auto appleMap = indexByPath(createAppleGenerator()->generate(parsed.module));

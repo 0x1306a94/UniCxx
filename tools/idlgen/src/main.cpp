@@ -110,7 +110,8 @@ std::string buildCMakeManifest(const std::filesystem::path &outDir,
             } else {
                 appleSources.push_back(abs);
             }
-        } else if (file.relativePath.starts_with("android/")) {
+        } else if (file.relativePath.starts_with("android/") ||
+                   file.relativePath.ends_with(".kt")) {
             if (file.relativePath.ends_with(".kt")) {
                 androidKotlin.push_back(abs);
             } else {
@@ -277,6 +278,10 @@ int main(int argc, char *argv[]) {
             generator = unicxx::idl::createCppGenerator();
         } else if (target == "android") {
             generator = unicxx::idl::createAndroidGenerator();
+        } else if (target == "android-kotlin") {
+            generator = unicxx::idl::createAndroidKotlinGenerator();
+        } else if (target == "android-jni") {
+            generator = unicxx::idl::createAndroidJniGenerator();
         } else if (target == "apple") {
             generator = unicxx::idl::createAppleGenerator();
         } else if (target == "harmony-napi") {
