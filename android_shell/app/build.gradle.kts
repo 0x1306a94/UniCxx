@@ -9,12 +9,17 @@ android {
         version = release(rootProject.ext["compileSdkVersion"].toString().toInt())
     }
 
+    // Defaults to the sample keystore. Override via -P, ~/.gradle/gradle.properties,
+    // or ORG_GRADLE_PROJECT_<key> environment variables.
+    fun signingValue(key: String, fallback: String) =
+        findProperty("unicxx.signing.$key")?.toString() ?: fallback
+
     signingConfigs {
         create("release") {
-            storeFile = file("../UniCxxSample.jks")
-            storePassword = "123456"
-            keyAlias = "key0"
-            keyPassword = "123456"
+            storeFile = file(signingValue("storeFile", "../UniCxxSample.jks"))
+            storePassword = signingValue("storePassword", "123456")
+            keyAlias = signingValue("keyAlias", "key0")
+            keyPassword = signingValue("keyPassword", "123456")
         }
     }
 
@@ -37,6 +42,7 @@ android {
         }
 
         release {
+            signingConfig = signingConfigs.getByName("release")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
