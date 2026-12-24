@@ -19,7 +19,7 @@
 UniCxx/
 ├── CMakeLists.txt                   # 顶层构建：C++20、depctl 依赖接入、多目录模块自动发现
 ├── Makefile                         # 常用构建与脚手架入口（host / xcode / harmony-prepare / android-prepare / clean）
-├── DEPS                             # depctl 依赖清单（nlohmann_json、googletest）
+├── DEPS                             # depctl 依赖清单（yyjson、googletest）
 ├── cmake/UniCxxModule.cmake         # 统一模块扫描、平台源码分拣、IDL 触发与显式注册宏
 ├── tools/
 │   ├── idlgen/                      # C++20 Host IDL 编译器（unicxx-idlgen）

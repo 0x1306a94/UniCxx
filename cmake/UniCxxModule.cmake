@@ -2,6 +2,27 @@ include_guard(GLOBAL)
 
 get_filename_component(UNICXX_ROOT_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
+function(unicxx_apply_cxx_options TARGET)
+  if(NOT MSVC)
+    target_compile_options(${TARGET} PRIVATE
+      -fno-exceptions
+      -fno-rtti
+      -fvisibility=hidden
+      -fvisibility-inlines-hidden
+      -ffunction-sections
+      -fdata-sections
+    )
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      target_compile_options(${TARGET} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Oz>)
+    else()
+      target_compile_options(${TARGET} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Os>)
+    endif()
+    if(ANDROID OR OHOS)
+      target_compile_options(${TARGET} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-flto=thin>)
+    endif()
+  endif()
+endfunction()
+
 function(_unicxx_to_pascal_case INPUT OUTPUT_VAR)
   string(REPLACE "-" "_" _normalized "${INPUT}")
   string(REPLACE "_" ";" _parts "${_normalized}")
@@ -394,19 +415,11 @@ function(unicxx_add_module)
       ${MOD_DEPS}
       ${_platform_libs}
   )
-  if(UNICXX_GEN_CPP_SOURCES AND TARGET nlohmann_json::nlohmann_json)
-    target_link_libraries(${_lib_target} PRIVATE nlohmann_json::nlohmann_json)
+  if(UNICXX_GEN_CPP_SOURCES AND TARGET yyjson::yyjson)
+    target_link_libraries(${_lib_target} PRIVATE yyjson::yyjson)
   endif()
   target_compile_features(${_lib_target} PUBLIC cxx_std_20)
-  if(NOT MSVC)
-    target_compile_options(${_lib_target} PRIVATE
-      -fno-exceptions
-      -fvisibility=hidden
-      -fvisibility-inlines-hidden
-      -ffunction-sections
-      -fdata-sections
-    )
-  endif()
+  unicxx_apply_cxx_options(${_lib_target})
 
   set_property(GLOBAL APPEND PROPERTY UNICXX_MODULES "${MOD_NAME}")
 
@@ -668,24 +681,22 @@ function(unicxx_configure_shared_target)
   endif()
 
   target_compile_features(${CFG_TARGET} PRIVATE cxx_std_20)
-  if(NOT MSVC)
-    target_compile_options(${CFG_TARGET} PRIVATE
-      -fno-exceptions
-      -fvisibility=hidden
-      -fvisibility-inlines-hidden
-      -ffunction-sections
-      -fdata-sections
-    )
-  endif()
+  unicxx_apply_cxx_options(${CFG_TARGET})
 
   if(ANDROID OR OHOS)
     target_link_options(${CFG_TARGET} PRIVATE
       -Wl,--gc-sections
       -Wl,--exclude-libs,ALL
+      $<$<NOT:$<CONFIG:Debug>>:-flto=thin>
     )
     if(ANDROID)
       target_link_options(${CFG_TARGET} PRIVATE
+        -Wl,--icf=safe
         -Wl,-z,max-page-size=16384
+      )
+    else()
+      target_link_options(${CFG_TARGET} PRIVATE
+        -Wl,--icf=all
       )
     endif()
     if(CFG_EXPORT_MAP)

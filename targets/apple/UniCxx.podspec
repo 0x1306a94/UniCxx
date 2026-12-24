@@ -21,6 +21,7 @@ Pod::Spec.new do |s|
     '../../modules/*/include/**/*.{h,hpp}',
     '../../modules/*/src/*.{h,cpp}',
     '../../modules/*/src/platform/apple/*.{h,cpp,mm}',
+    '../../third_party/yyjson/src/yyjson.{h,c}',
   ]
   s.ios.source_files = [
     '../../modules/*/src/platform/apple/ios/*.{h,cpp,mm}',
@@ -36,7 +37,8 @@ Pod::Spec.new do |s|
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++20',
     'CLANG_CXX_LIBRARY' => 'libc++',
     'GCC_ENABLE_CPP_EXCEPTIONS' => 'NO',
-    'HEADER_SEARCH_PATHS' => '"$(PODS_TARGET_SRCROOT)/../../framework/include" "$(PODS_TARGET_SRCROOT)/../../modules/logger/include" "$(PODS_TARGET_SRCROOT)/../../modules/storage/include" "$(PODS_TARGET_SRCROOT)/../../modules/network/include" "$(PODS_TARGET_SRCROOT)/../../third_party/nlohmann_json/single_include"',
+    'GCC_ENABLE_CPP_RTTI' => 'NO',
+    'HEADER_SEARCH_PATHS' => '"$(PODS_TARGET_SRCROOT)/../../framework/include" "$(PODS_TARGET_SRCROOT)/../../modules/logger/include" "$(PODS_TARGET_SRCROOT)/../../modules/storage/include" "$(PODS_TARGET_SRCROOT)/../../modules/network/include" "$(PODS_TARGET_SRCROOT)/../../third_party/yyjson/src"',
   }
 
   s.frameworks = 'Foundation'

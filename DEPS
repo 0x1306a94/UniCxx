@@ -6,9 +6,9 @@
   "repos": {
     "common": [
       {
-        "url": "https://${GIT_DOMAIN}/nlohmann/json.git",
-        "commit": "55f93686c01528224f448c19128836e7df245f72",
-        "dir": "third_party/nlohmann_json"
+        "url": "https://${GIT_DOMAIN}/ibireme/yyjson.git",
+        "commit": "6447536015f3d600f3d65323b10976103b337ca7",
+        "dir": "third_party/yyjson"
       },
       {
         "url": "https://${GIT_DOMAIN}/google/googletest.git",

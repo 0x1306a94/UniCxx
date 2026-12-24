@@ -4,7 +4,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <typeindex>
 #include <unordered_map>
 #include <vector>
 
@@ -59,7 +58,7 @@ class EventBus {
 
     template <typename Event>
     EventSubscription subscribe(std::function<void(const Event &)> handler) {
-        const std::type_index key(typeid(Event));
+        const TypeKey key = typeKey<Event>();
         uint64_t id = 0;
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
@@ -96,7 +95,7 @@ class EventBus {
         std::vector<std::function<void(const void *)>> snapshot;
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
-            auto it = state_->listeners.find(std::type_index(typeid(Event)));
+            auto it = state_->listeners.find(typeKey<Event>());
             if (it == state_->listeners.end())
                 return;
             snapshot.reserve(it->second.size());
@@ -110,6 +109,14 @@ class EventBus {
     }
 
   private:
+    using TypeKey = const void *;
+
+    template <typename Event>
+    static TypeKey typeKey() {
+        static char tag = 0;
+        return &tag;
+    }
+
     struct Entry {
         uint64_t id = 0;
         std::function<void(const void *)> callback;
@@ -118,7 +125,7 @@ class EventBus {
     struct State {
         std::mutex mutex;
         uint64_t nextId = 0;
-        std::unordered_map<std::type_index, std::vector<Entry>> listeners;
+        std::unordered_map<TypeKey, std::vector<Entry>> listeners;
     };
 
     std::shared_ptr<State> state_;

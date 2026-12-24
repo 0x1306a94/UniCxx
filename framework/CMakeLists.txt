@@ -37,15 +37,7 @@ if(_fw_src_plat_dirs)
 endif()
 
 target_compile_features(unicxx_framework PUBLIC cxx_std_20)
-if(NOT MSVC)
-  target_compile_options(unicxx_framework PRIVATE
-    -fno-exceptions
-    -fvisibility=hidden
-    -fvisibility-inlines-hidden
-    -ffunction-sections
-    -fdata-sections
-  )
-endif()
+unicxx_apply_cxx_options(unicxx_framework)
 
 find_package(Threads REQUIRED)
 target_link_libraries(unicxx_framework PUBLIC Threads::Threads)

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(UniCxxMobile LANGUAGES CXX)
+project(UniCxxMobile LANGUAGES C CXX)
 
 if(ANDROID)
   set(_unicxx_platform "android")

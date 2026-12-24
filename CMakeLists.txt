@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(UniCxx LANGUAGES CXX)
+project(UniCxx LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,16 +25,42 @@ endif()
 
 # Third-party dependencies synced via depctl (see DEPS)
 set(UNICXX_THIRD_PARTY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
-if(NOT EXISTS "${UNICXX_THIRD_PARTY_DIR}/nlohmann_json/single_include/nlohmann/json.hpp")
+if(NOT EXISTS "${UNICXX_THIRD_PARTY_DIR}/yyjson/src/yyjson.c" OR
+   NOT EXISTS "${UNICXX_THIRD_PARTY_DIR}/yyjson/src/yyjson.h")
   message(FATAL_ERROR
-    "Missing third_party/nlohmann_json. Run 'depctl' in repository root to sync dependencies.")
+    "Missing third_party/yyjson. Run 'depctl' in repository root to sync dependencies.")
 endif()
 
-add_library(nlohmann_json INTERFACE)
-add_library(nlohmann_json::nlohmann_json ALIAS nlohmann_json)
-target_include_directories(nlohmann_json INTERFACE
-  "${UNICXX_THIRD_PARTY_DIR}/nlohmann_json/single_include"
+add_library(yyjson STATIC
+  "${UNICXX_THIRD_PARTY_DIR}/yyjson/src/yyjson.c"
+  "${UNICXX_THIRD_PARTY_DIR}/yyjson/src/yyjson.h"
 )
+add_library(yyjson::yyjson ALIAS yyjson)
+set_target_properties(yyjson PROPERTIES FOLDER "ThirdParty")
+target_include_directories(yyjson PUBLIC
+  "${UNICXX_THIRD_PARTY_DIR}/yyjson/src"
+)
+target_compile_definitions(yyjson PRIVATE
+  YYJSON_DISABLE_NON_STANDARD=1
+  YYJSON_DISABLE_INCR_READER=1
+  YYJSON_DISABLE_UTILS=1
+  YYJSON_DISABLE_FAST_FP_CONV=1
+)
+if(NOT MSVC)
+  target_compile_options(yyjson PRIVATE
+    -fvisibility=hidden
+    -ffunction-sections
+    -fdata-sections
+  )
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    target_compile_options(yyjson PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Oz>)
+  else()
+    target_compile_options(yyjson PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Os>)
+  endif()
+  if(ANDROID OR OHOS)
+    target_compile_options(yyjson PRIVATE $<$<NOT:$<CONFIG:Debug>>:-flto=thin>)
+  endif()
+endif()
 
 if(UNICXX_BUILD_TESTS)
   enable_testing()

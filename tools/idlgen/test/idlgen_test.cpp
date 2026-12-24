@@ -357,7 +357,7 @@ interface PayService {
     ASSERT_TRUE(cppMap.contains("cpp/pay/pay_api_response.h"));
 
     const auto &jsonHeader = cppMap["cpp/pay/pay_json.h"];
-    EXPECT_EQ(jsonHeader.find("nlohmann/json.hpp"), std::string::npos);
+    EXPECT_EQ(jsonHeader.find("yyjson.h"), std::string::npos);
     EXPECT_NE(jsonHeader.find("std::string toJsonString(PayStatus value);"), std::string::npos);
     EXPECT_NE(jsonHeader.find("std::string toJsonString(const PayItem& value);"), std::string::npos);
     EXPECT_NE(jsonHeader.find("std::string toJsonString(const PayApiResponse& value);"),
@@ -365,7 +365,7 @@ interface PayService {
     EXPECT_NE(jsonHeader.find("fromJsonString(std::string_view text)"), std::string::npos);
 
     const auto &jsonSource = cppMap["cpp/pay/pay_json.cpp"];
-    EXPECT_NE(jsonSource.find("#include <nlohmann/json.hpp>"), std::string::npos);
+    EXPECT_NE(jsonSource.find("#include <yyjson.h>"), std::string::npos);
     EXPECT_NE(jsonSource.find("\"paid_ok\""), std::string::npos);
     EXPECT_NE(jsonSource.find("\"itemId\""), std::string::npos);
 

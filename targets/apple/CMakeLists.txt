@@ -151,9 +151,11 @@ target_link_libraries(UniCxx
 target_compile_features(UniCxx PRIVATE cxx_std_20)
 target_compile_options(UniCxx PRIVATE
   -fno-exceptions
+  -fno-rtti
   -fobjc-arc
   -fvisibility=hidden
   -fvisibility-inlines-hidden
+  $<$<NOT:$<CONFIG:Debug>>:-Oz>
 )
 target_link_options(UniCxx PRIVATE
   -Wl,-dead_strip
