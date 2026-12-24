@@ -8,18 +8,26 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 object AndroidHttpBridge {
-    private class ActiveCall(
-        @Volatile var connection: HttpURLConnection? = null,
-        @Volatile var future: Future<*>? = null,
-        val cancelled: AtomicBoolean = AtomicBoolean(false),
-    )
-
-    private val executor = Executors.newCachedThreadPool { runnable ->
-        Thread(runnable, "unicxx-http").apply { isDaemon = true }
+    private class ActiveRequest {
+        @Volatile
+        var handle: UniCxxHttpCall? = null
+        val cancelled = AtomicBoolean(false)
+        val completed = AtomicBoolean(false)
     }
-    private val inFlight = ConcurrentHashMap<Long, ActiveCall>()
+
+    private val defaultClient: UniCxxHttpClient = UrlConnectionHttpClient()
+
+    @Volatile
+    private var currentClient: UniCxxHttpClient = defaultClient
+
+    private val inFlight = ConcurrentHashMap<Long, ActiveRequest>()
+
+    fun setHttpClient(client: UniCxxHttpClient?) {
+        currentClient = client ?: defaultClient
+    }
 
     @JvmStatic
     fun send(
@@ -31,93 +39,68 @@ object AndroidHttpBridge {
         body: ByteArray?,
         timeoutMs: Int,
     ) {
-        val activeCall = ActiveCall()
-        inFlight[requestId] = activeCall
-        activeCall.future = executor.submit {
-            var connection: HttpURLConnection? = null
-            try {
-                if (activeCall.cancelled.get()) {
-                    return@submit
-                }
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    requestMethod = method.ifEmpty { "GET" }
-                    instanceFollowRedirects = true
-                    if (timeoutMs > 0) {
-                        connectTimeout = timeoutMs
-                        readTimeout = timeoutMs
-                    }
-                    val count = minOf(headerKeys.size, headerValues.size)
-                    for (i in 0 until count) {
-                        setRequestProperty(headerKeys[i], headerValues[i])
-                    }
-                    if (body != null && body.isNotEmpty() &&
-                        requestMethod != "GET" && requestMethod != "HEAD"
-                    ) {
-                        doOutput = true
-                        setFixedLengthStreamingMode(body.size)
-                        outputStream.use { out ->
-                            out.write(body)
-                            out.flush()
-                        }
-                    }
-                }
-                connection = conn
-                activeCall.connection = conn
-                if (activeCall.cancelled.get()) {
-                    return@submit
-                }
+        val headers = LinkedHashMap<String, String>()
+        val count = minOf(headerKeys.size, headerValues.size)
+        for (i in 0 until count) {
+            headers[headerKeys[i]] = headerValues[i]
+        }
+        val request = UniCxxHttpRequest(
+            method = method.ifEmpty { "GET" },
+            url = url,
+            headers = headers,
+            body = body,
+            timeoutMs = timeoutMs,
+        )
 
-                val statusCode = conn.responseCode
-                val respKeys = ArrayList<String>()
-                val respValues = ArrayList<String>()
-                conn.headerFields?.forEach { (key, values) ->
-                    if (!key.isNullOrEmpty() && !values.isNullOrEmpty()) {
-                        respKeys.add(key)
-                        respValues.add(values.joinToString(", "))
-                    }
-                }
+        val active = ActiveRequest()
+        inFlight[requestId] = active
 
-                val stream: InputStream? = if (statusCode in 200..399) {
-                    conn.inputStream
-                } else {
-                    conn.errorStream ?: runCatching { conn.inputStream }.getOrNull()
-                }
-                val respBytes = stream?.use { readAllBytes(it) } ?: ByteArray(0)
-                if (!activeCall.cancelled.get()) {
-                    nativeOnResponse(
-                        requestId,
-                        statusCode,
-                        respKeys.toTypedArray(),
-                        respValues.toTypedArray(),
-                        respBytes,
-                        null,
-                    )
-                }
-            } catch (t: Throwable) {
-                if (!activeCall.cancelled.get()) {
-                    val errorMsg = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-                    nativeOnResponse(
-                        requestId,
-                        0,
-                        emptyArray(),
-                        emptyArray(),
-                        ByteArray(0),
-                        errorMsg,
-                    )
-                }
-            } finally {
-                inFlight.remove(requestId, activeCall)
-                runCatching { connection?.disconnect() }
+        try {
+            val handle = currentClient.send(request) { response ->
+                completeOnce(requestId, active, response)
             }
+            active.handle = handle
+            if (active.cancelled.get()) {
+                runCatching { handle.cancel() }
+            }
+        } catch (t: Throwable) {
+            val errorMsg = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            completeOnce(requestId, active, UniCxxHttpResponse(transportError = errorMsg))
         }
     }
 
     @JvmStatic
     fun cancel(requestId: Long) {
-        val activeCall = inFlight.remove(requestId) ?: return
-        activeCall.cancelled.set(true)
-        activeCall.future?.cancel(true)
-        runCatching { activeCall.connection?.disconnect() }
+        val active = inFlight.remove(requestId) ?: return
+        active.cancelled.set(true)
+        active.completed.set(true)
+        runCatching { active.handle?.cancel() }
+    }
+
+    private fun completeOnce(
+        requestId: Long,
+        active: ActiveRequest,
+        response: UniCxxHttpResponse,
+    ) {
+        if (!active.completed.compareAndSet(false, true)) {
+            return
+        }
+        inFlight.remove(requestId, active)
+
+        val keys = ArrayList<String>(response.headers.size)
+        val values = ArrayList<String>(response.headers.size)
+        response.headers.forEach { (key, value) ->
+            keys.add(key)
+            values.add(value)
+        }
+        nativeOnResponse(
+            requestId,
+            response.statusCode,
+            keys.toTypedArray(),
+            values.toTypedArray(),
+            response.body,
+            response.transportError,
+        )
     }
 
     @JvmStatic
@@ -129,6 +112,92 @@ object AndroidHttpBridge {
         body: ByteArray,
         transportError: String?,
     )
+}
+
+private class UrlConnectionHttpClient : UniCxxHttpClient {
+    private val executor by lazy {
+        Executors.newCachedThreadPool { runnable ->
+            Thread(runnable, "unicxx-http").apply { isDaemon = true }
+        }
+    }
+
+    override fun send(
+        request: UniCxxHttpRequest,
+        callback: (UniCxxHttpResponse) -> Unit,
+    ): UniCxxHttpCall {
+        val cancelled = AtomicBoolean(false)
+        val connectionRef = AtomicReference<HttpURLConnection?>()
+        val future: Future<*> = executor.submit {
+            try {
+                if (cancelled.get()) {
+                    return@submit
+                }
+                val conn = (URL(request.url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = request.method.ifEmpty { "GET" }
+                    instanceFollowRedirects = true
+                    if (request.timeoutMs > 0) {
+                        connectTimeout = request.timeoutMs
+                        readTimeout = request.timeoutMs
+                    }
+                    request.headers.forEach { (key, value) ->
+                        setRequestProperty(key, value)
+                    }
+                    val body = request.body
+                    if (body != null && body.isNotEmpty() &&
+                        requestMethod != "GET" && requestMethod != "HEAD"
+                    ) {
+                        doOutput = true
+                        setFixedLengthStreamingMode(body.size)
+                        outputStream.use { out ->
+                            out.write(body)
+                            out.flush()
+                        }
+                    }
+                }
+                connectionRef.set(conn)
+                if (cancelled.get()) {
+                    return@submit
+                }
+
+                val statusCode = conn.responseCode
+                val respHeaders = LinkedHashMap<String, String>()
+                conn.headerFields?.forEach { (key, values) ->
+                    if (!key.isNullOrEmpty() && !values.isNullOrEmpty()) {
+                        respHeaders[key] = values.joinToString(", ")
+                    }
+                }
+
+                val stream: InputStream? = if (statusCode in 200..399) {
+                    conn.inputStream
+                } else {
+                    conn.errorStream ?: runCatching { conn.inputStream }.getOrNull()
+                }
+                val respBytes = stream?.use { readAllBytes(it) } ?: ByteArray(0)
+                if (!cancelled.get()) {
+                    callback(
+                        UniCxxHttpResponse(
+                            statusCode = statusCode,
+                            headers = respHeaders,
+                            body = respBytes,
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                if (!cancelled.get()) {
+                    val errorMsg = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                    callback(UniCxxHttpResponse(transportError = errorMsg))
+                }
+            } finally {
+                runCatching { connectionRef.getAndSet(null)?.disconnect() }
+            }
+        }
+
+        return UniCxxHttpCall {
+            cancelled.set(true)
+            future.cancel(true)
+            runCatching { connectionRef.getAndSet(null)?.disconnect() }
+        }
+    }
 
     private fun readAllBytes(input: InputStream): ByteArray {
         val output = ByteArrayOutputStream()

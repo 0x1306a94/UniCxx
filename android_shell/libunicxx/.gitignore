@@ -1,4 +1,5 @@
 /build
 /.cxx
+/.kotlin
 .unicxx_android_manifest.txt
 /src/main/generated

@@ -6,4 +6,8 @@ object UniCxx {
     }
 
     fun ensureLoaded() = Unit
+
+    fun setHttpClient(client: UniCxxHttpClient?) {
+        AndroidHttpBridge.setHttpClient(client)
+    }
 }

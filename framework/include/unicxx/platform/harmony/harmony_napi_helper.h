@@ -9,6 +9,32 @@
 
 namespace unicxx::bridge {
 
+class NapiRuntime {
+  public:
+    using InitHook = void (*)(napi_env, napi_value);
+
+    static void addInitHook(InitHook hook) {
+        if (hook != nullptr) {
+            initHooks().push_back(hook);
+        }
+    }
+
+    static void runInitHooks(napi_env env, napi_value exports) {
+        if (env == nullptr || exports == nullptr) {
+            return;
+        }
+        for (auto hook : initHooks()) {
+            hook(env, exports);
+        }
+    }
+
+  private:
+    static std::vector<InitHook> &initHooks() {
+        static std::vector<InitHook> hooks;
+        return hooks;
+    }
+};
+
 inline napi_value toNapi(napi_env env, bool value) {
     napi_value out = nullptr;
     napi_get_boolean(env, value, &out);

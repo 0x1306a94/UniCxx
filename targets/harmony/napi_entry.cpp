@@ -8,6 +8,7 @@ napi_value RegisterAllNapiModules(napi_env env, napi_value unicxxExports);
 
 static napi_value Init(napi_env env, napi_value exports) {
     unicxx::initHarmonyMainDispatcher(env);
+    unicxx::bridge::NapiRuntime::runInitHooks(env, exports);
 
     napi_value unicxxNamespace = nullptr;
     napi_create_object(env, &unicxxNamespace);

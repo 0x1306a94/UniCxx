@@ -31,6 +31,7 @@ Pod::Spec.new do |s|
   ]
   s.public_header_files = [
     'UniCxxBootstrap.h',
+    '../../modules/network/include/unicxx/network/platform/apple/UCHttpClient.h',
   ]
 
   s.pod_target_xcconfig = {

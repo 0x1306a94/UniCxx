@@ -1,6 +1,6 @@
 {
   "name": "libunicxx.so",
-  "types": "./generated/Index.d.ts",
+  "types": "./Index.d.ts",
   "version": "0.1.0",
   "description": "UniCxx native N-API type declarations."
 }

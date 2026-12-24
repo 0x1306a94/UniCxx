@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.libunicxx.UniCxx
 import io.libunicxx.android_shell.ui.theme.Android_shellTheme
 import io.unicxx.refund.RefundController
 import io.unicxx.refund.RefundObserver
@@ -68,9 +69,12 @@ private fun initialRefundState(orderId: String): RefundState {
     )
 }
 
+private val appOkHttpClient by lazy { OkHttpUniCxxClient() }
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UniCxx.setHttpClient(appOkHttpClient)
         enableEdgeToEdge()
         setContent {
             Android_shellTheme {
