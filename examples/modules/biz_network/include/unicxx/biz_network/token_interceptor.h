@@ -30,7 +30,7 @@ class TokenInterceptor final : public network::IHttpInterceptor,
     void intercept(network::HttpRequest request,
                    Next next,
                    network::HttpCallback callback,
-                   std::shared_ptr<network::CancelToken> cancelToken) override;
+                   std::shared_ptr<CancelToken> cancelToken) override;
 
     void clearCachedToken();
     std::optional<std::string> cachedToken() const;
@@ -41,7 +41,7 @@ class TokenInterceptor final : public network::IHttpInterceptor,
         network::HttpRequest request;
         Next next;
         network::HttpCallback callback;
-        std::shared_ptr<network::CancelToken> cancelToken;
+        std::shared_ptr<CancelToken> cancelToken;
         bool allowRefresh = true;
     };
 
@@ -49,13 +49,13 @@ class TokenInterceptor final : public network::IHttpInterceptor,
                        const std::string &token,
                        Next next,
                        network::HttpCallback callback,
-                       std::shared_ptr<network::CancelToken> cancelToken,
+                       std::shared_ptr<CancelToken> cancelToken,
                        bool allowRefresh);
 
     void enqueueAndFetchToken(network::HttpRequest request,
                               Next next,
                               network::HttpCallback callback,
-                              std::shared_ptr<network::CancelToken> cancelToken,
+                              std::shared_ptr<CancelToken> cancelToken,
                               bool allowRefresh);
 
     void handleTokenResponse(network::HttpResponse tokenResponse);

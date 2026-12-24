@@ -74,46 +74,6 @@ HttpResponse makeCancelledResponse() {
 
 }  // namespace
 
-bool CancelToken::isCancelled() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return cancelled_;
-}
-
-void CancelToken::setCancelHandler(std::function<void()> handler) {
-    std::function<void()> immediateHandler;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (cancelled_) {
-            immediateHandler = std::move(handler);
-        } else {
-            cancelHandler_ = std::move(handler);
-        }
-    }
-    if (immediateHandler) {
-        immediateHandler();
-    }
-}
-
-void CancelToken::clearCancelHandler() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    cancelHandler_ = nullptr;
-}
-
-void CancelToken::cancel() {
-    std::function<void()> handlerToRun;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (cancelled_) {
-            return;
-        }
-        cancelled_ = true;
-        handlerToRun = std::move(cancelHandler_);
-    }
-    if (handlerToRun) {
-        handlerToRun();
-    }
-}
-
 std::shared_ptr<IHttpEngine> defaultHttpEngine() {
     std::lock_guard<std::mutex> lock(defaultNetworkMutex());
     auto &slot = defaultEngineSlot();
@@ -194,11 +154,6 @@ RequestId HttpPipeline::send(HttpRequest request, HttpCallback callback) {
         std::lock_guard<std::mutex> lock(interceptorsMutex_);
         interceptorsSnapshot = std::make_shared<InterceptorList>(interceptors_);
     }
-    {
-        std::lock_guard<std::mutex> lock(inFlightMutex_);
-        inFlightTokens_.emplace(requestId, cancelToken);
-    }
-
     auto self = shared_from_this();
     HttpCallback finalCallback = [self, requestId, cancelToken, completed,
                                   callback = std::move(callback)](HttpResponse response) mutable {
@@ -211,6 +166,10 @@ RequestId HttpPipeline::send(HttpRequest request, HttpCallback callback) {
             callback(std::move(response));
         }
     };
+    {
+        std::lock_guard<std::mutex> lock(inFlightMutex_);
+        inFlightRequests_.emplace(requestId, InFlightRequest{cancelToken, finalCallback});
+    }
 
     proceed(std::move(interceptorsSnapshot), 0, std::move(request), std::move(finalCallback),
             std::move(cancelToken), std::move(completed));
@@ -219,13 +178,22 @@ RequestId HttpPipeline::send(HttpRequest request, HttpCallback callback) {
 
 Task<HttpResponse> HttpPipeline::sendAsync(HttpRequest request,
                                            std::shared_ptr<SerialQueue> resumeQueue,
-                                           RequestId *outRequestId) {
+                                           std::shared_ptr<CancelToken> cancelToken) {
     auto self = shared_from_this();
     co_return co_await makeCallbackAwaiter<HttpResponse>(
-        [self, request = std::move(request), outRequestId](HttpCallback callback) mutable {
+        [self, request = std::move(request), cancelToken](HttpCallback callback) mutable {
+            if (cancelToken && cancelToken->isCancelled()) {
+                callback(makeCancelledResponse());
+                return;
+            }
             const RequestId requestId = self->send(std::move(request), std::move(callback));
-            if (outRequestId) {
-                *outRequestId = requestId;
+            if (cancelToken) {
+                std::weak_ptr<HttpPipeline> weakSelf = self;
+                cancelToken->setCancelHandler([weakSelf, requestId]() {
+                    if (auto pipeline = weakSelf.lock()) {
+                        pipeline->cancel(requestId);
+                    }
+                });
             }
         },
         std::move(resumeQueue));
@@ -235,23 +203,24 @@ void HttpPipeline::cancel(RequestId requestId) {
     if (requestId == kInvalidRequestId) {
         return;
     }
-    std::shared_ptr<CancelToken> cancelToken;
+    InFlightRequest entry;
     {
         std::lock_guard<std::mutex> lock(inFlightMutex_);
-        auto it = inFlightTokens_.find(requestId);
-        if (it != inFlightTokens_.end()) {
-            cancelToken = std::move(it->second);
-            inFlightTokens_.erase(it);
+        auto it = inFlightRequests_.find(requestId);
+        if (it == inFlightRequests_.end()) {
+            return;
         }
+        entry = std::move(it->second);
+        inFlightRequests_.erase(it);
     }
-    if (cancelToken) {
-        cancelToken->cancel();
-    }
+    entry.cancelToken->cancel();
+    // No-op if the engine or an interceptor already delivered a response during cancel().
+    entry.finalCallback(makeCancelledResponse());
 }
 
 void HttpPipeline::unregisterInFlight(RequestId requestId) {
     std::lock_guard<std::mutex> lock(inFlightMutex_);
-    inFlightTokens_.erase(requestId);
+    inFlightRequests_.erase(requestId);
 }
 
 void HttpPipeline::proceed(std::shared_ptr<InterceptorList> interceptors,

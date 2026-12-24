@@ -1,5 +1,6 @@
 #include "refund_controller.h"
 
+#include "http_refund_repository.h"
 #include "refund/refund_observer.h"
 #include "unicxx/biz_network/biz_http_client.h"
 #include "unicxx/logger/logger.h"
@@ -35,7 +36,9 @@ RefundControllerImpl::RefundControllerImpl(std::string orderId,
 }
 
 void RefundControllerImpl::onDispose() {
-    cancelInFlightQuoteLocked();
+    cancelInFlightLocked(quoteCancelToken_);
+    // Submit is intentionally not cancelled: the server may already have accepted it.
+    cancelInFlightLocked(loadCancelToken_);
     observer_.reset();
 }
 
@@ -61,7 +64,7 @@ Task<void> RefundControllerImpl::loadAsync() {
         co_return;
     }
     const uint64_t epoch = nextRefreshEpoch();
-    cancelInFlightQuoteLocked();
+    cancelInFlightLocked(quoteCancelToken_);
 
     RefundState loading = currentState();
     loading.pageStatus = RefundPageStatus::Loading;
@@ -72,10 +75,13 @@ Task<void> RefundControllerImpl::loadAsync() {
     recomputeCanSubmitLocked(loading);
     updateState(std::move(loading));
 
-    Result<RefundDetailPayload> parsed = co_await repository_->fetchDetail(orderId_, queue());
+    loadCancelToken_ = std::make_shared<CancelToken>();
+    Result<RefundDetailPayload> parsed =
+        co_await repository_->fetchDetail(orderId_, queue(), loadCancelToken_);
     if (isDisposed() || !isEpochCurrent(epoch)) {
         co_return;
     }
+    loadCancelToken_.reset();
 
     if (!parsed.isOk()) {
         if (logger_) {
@@ -183,7 +189,7 @@ void RefundControllerImpl::selectReason(const std::string &reasonCode) {
 }
 
 void RefundControllerImpl::triggerQuoteLocked() {
-    cancelInFlightQuoteLocked();
+    cancelInFlightLocked(quoteCancelToken_);
     const uint64_t quoteEpoch = ++quoteEpoch_;
 
     const auto &state = currentState();
@@ -215,20 +221,20 @@ Task<void> RefundControllerImpl::quoteAsync(uint64_t quoteEpoch) {
     recomputeCanSubmitLocked(quoting);
     updateState(std::move(quoting));
 
-    RefundQuoteRequest request;
-    request.action = "refund_quote";
-    request.orderId = orderId_;
-    request.ticketIds = currentState().selectedTicketIds;
-    request.reasonCode = currentState().selectedReasonCode;
-    request.paidCents = paidCents;
-    request.feeRatePercent = feeRatePercent;
+    RefundQuoteParams params;
+    params.orderId = orderId_;
+    params.ticketIds = currentState().selectedTicketIds;
+    params.reasonCode = currentState().selectedReasonCode;
+    params.paidCents = paidCents;
+    params.feeRatePercent = feeRatePercent;
 
+    quoteCancelToken_ = std::make_shared<CancelToken>();
     Result<RefundQuotePayload> parsed =
-        co_await repository_->quote(request, queue(), &inFlightQuoteReqId_);
+        co_await repository_->quote(params, queue(), quoteCancelToken_);
     if (isDisposed() || quoteEpoch != quoteEpoch_) {
         co_return;
     }
-    inFlightQuoteReqId_ = network::kInvalidRequestId;
+    quoteCancelToken_.reset();
 
     RefundState next = currentState();
     next.isQuoting = false;
@@ -279,16 +285,15 @@ Task<void> RefundControllerImpl::submitAsync(std::string remark) {
     recomputeCanSubmitLocked(submitting);
     updateState(std::move(submitting));
 
-    RefundSubmitRequest request;
-    request.action = "refund_submit";
-    request.orderId = orderId_;
-    request.ticketIds = currentState().selectedTicketIds;
-    request.reasonCode = currentState().selectedReasonCode;
-    request.remark = remark;
-    request.refundAmountCents = *currentState().refundAmountCents;
-    request.feeCents = currentState().feeCents.value_or(0);
+    RefundSubmitParams params;
+    params.orderId = orderId_;
+    params.ticketIds = currentState().selectedTicketIds;
+    params.reasonCode = currentState().selectedReasonCode;
+    params.remark = remark;
+    params.refundAmountCents = *currentState().refundAmountCents;
+    params.feeCents = currentState().feeCents.value_or(0);
 
-    Result<std::string> parsed = co_await repository_->submit(request, queue());
+    Result<std::string> parsed = co_await repository_->submit(params, queue());
     if (isDisposed()) {
         co_return;
     }
@@ -315,10 +320,10 @@ Task<void> RefundControllerImpl::submitAsync(std::string remark) {
     }
 }
 
-void RefundControllerImpl::cancelInFlightQuoteLocked() {
-    if (inFlightQuoteReqId_ != network::kInvalidRequestId) {
-        repository_->cancel(inFlightQuoteReqId_);
-        inFlightQuoteReqId_ = network::kInvalidRequestId;
+void RefundControllerImpl::cancelInFlightLocked(std::shared_ptr<CancelToken> &cancelToken) {
+    if (cancelToken) {
+        cancelToken->cancel();
+        cancelToken.reset();
     }
 }
 

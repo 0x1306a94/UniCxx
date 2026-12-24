@@ -1,8 +1,7 @@
 #include "unicxx/biz_network/token_interceptor.h"
 
+#include "biz_network/biz_network_json.h"
 #include "unicxx/logger/logger.h"
-
-#include <yyjson.h>
 
 #include <algorithm>
 #include <utility>
@@ -12,26 +11,11 @@ namespace unicxx::biz_network {
 namespace {
 
 std::optional<std::string> parseUuidToken(const std::string &body) {
-    yyjson_doc *document = yyjson_read(body.data(), body.size(), 0);
-    if (!document) {
+    auto parsed = fromJsonString<TokenResponse>(body);
+    if (!parsed.isOk() || !parsed.value().uuid.has_value() || parsed.value().uuid->empty()) {
         return std::nullopt;
     }
-
-    std::optional<std::string> token;
-    yyjson_val *root = yyjson_doc_get_root(document);
-    if (yyjson_is_obj(root)) {
-        yyjson_val *uuidValue = yyjson_obj_get(root, "uuid");
-        if (yyjson_is_str(uuidValue)) {
-            const char *text = yyjson_get_str(uuidValue);
-            const size_t length = yyjson_get_len(uuidValue);
-            if (text && length > 0) {
-                token.emplace(text, length);
-            }
-        }
-    }
-
-    yyjson_doc_free(document);
-    return token;
+    return std::move(parsed.value().uuid);
 }
 
 network::HttpResponse makeTokenFailureResponse(const network::HttpResponse &tokenResponse,
@@ -71,7 +55,7 @@ std::optional<std::string> TokenInterceptor::cachedToken() const {
 void TokenInterceptor::intercept(network::HttpRequest request,
                                  Next next,
                                  network::HttpCallback callback,
-                                 std::shared_ptr<network::CancelToken> cancelToken) {
+                                 std::shared_ptr<CancelToken> cancelToken) {
     if (cancelToken && cancelToken->isCancelled()) {
         if (callback) {
             callback(makeCancelledResponse());
@@ -99,7 +83,7 @@ void TokenInterceptor::sendWithToken(network::HttpRequest request,
                                      const std::string &token,
                                      Next next,
                                      network::HttpCallback callback,
-                                     std::shared_ptr<network::CancelToken> cancelToken,
+                                     std::shared_ptr<CancelToken> cancelToken,
                                      bool allowRefresh) {
     if (cancelToken && cancelToken->isCancelled()) {
         if (callback) {
@@ -164,7 +148,7 @@ void TokenInterceptor::sendWithToken(network::HttpRequest request,
 void TokenInterceptor::enqueueAndFetchToken(network::HttpRequest request,
                                             Next next,
                                             network::HttpCallback callback,
-                                            std::shared_ptr<network::CancelToken> cancelToken,
+                                            std::shared_ptr<CancelToken> cancelToken,
                                             bool allowRefresh) {
     if (!engine_) {
         if (callback) {

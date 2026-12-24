@@ -318,8 +318,10 @@ class CallbackAwaiter {
     std::shared_ptr<SharedState> shared_;
 };
 
+// resumeQueue is required on purpose: passing nullptr explicitly resumes the coroutine on the
+// thread that invokes the callback.
 template <typename T, typename StartFn>
-auto makeCallbackAwaiter(StartFn &&startFn, std::shared_ptr<SerialQueue> resumeQueue = nullptr) {
+auto makeCallbackAwaiter(StartFn &&startFn, std::shared_ptr<SerialQueue> resumeQueue) {
     return CallbackAwaiter<T, std::decay_t<StartFn>>(std::forward<StartFn>(startFn),
                                                      std::move(resumeQueue));
 }

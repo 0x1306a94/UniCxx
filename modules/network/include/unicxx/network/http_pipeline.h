@@ -1,6 +1,7 @@
 #pragma once
 
 #include "unicxx/network/http_engine.h"
+#include "unicxx/runtime/cancel_token.h"
 #include "unicxx/runtime/task.h"
 
 #include <atomic>
@@ -19,19 +20,6 @@ class ILogger;
 }
 
 namespace unicxx::network {
-
-class CancelToken {
-  public:
-    bool isCancelled() const;
-    void setCancelHandler(std::function<void()> handler);
-    void clearCancelHandler();
-    void cancel();
-
-  private:
-    mutable std::mutex mutex_;
-    bool cancelled_ = false;
-    std::function<void()> cancelHandler_;
-};
 
 class IHttpInterceptor {
   public:
@@ -60,13 +48,23 @@ class HttpPipeline : public std::enable_shared_from_this<HttpPipeline> {
     void addResponseInterceptor(ResponseInterceptor interceptor);
 
     RequestId send(HttpRequest request, HttpCallback callback);
+    // resumeQueue is required on purpose: passing nullptr explicitly resumes the coroutine on
+    // whichever thread delivers the response (network thread or the caller of cancel()).
+    // Cancelling cancelToken cancels the request and resumes with a cancelled response.
     Task<HttpResponse> sendAsync(HttpRequest request,
-                                 std::shared_ptr<SerialQueue> resumeQueue = nullptr,
-                                 RequestId *outRequestId = nullptr);
+                                 std::shared_ptr<SerialQueue> resumeQueue,
+                                 std::shared_ptr<CancelToken> cancelToken = nullptr);
+    // Guarantees the request callback is invoked exactly once: if neither the engine nor any
+    // interceptor delivers a response on cancellation, a cancelled response is delivered here.
     void cancel(RequestId requestId);
 
   private:
     using InterceptorList = std::vector<std::shared_ptr<IHttpInterceptor>>;
+
+    struct InFlightRequest {
+        std::shared_ptr<CancelToken> cancelToken;
+        HttpCallback finalCallback;
+    };
 
     void proceed(std::shared_ptr<InterceptorList> interceptors,
                  size_t index,
@@ -84,7 +82,7 @@ class HttpPipeline : public std::enable_shared_from_this<HttpPipeline> {
 
     std::atomic<RequestId> nextRequestId_{1};
     mutable std::mutex inFlightMutex_;
-    std::unordered_map<RequestId, std::shared_ptr<CancelToken>> inFlightTokens_;
+    std::unordered_map<RequestId, InFlightRequest> inFlightRequests_;
 };
 
 std::shared_ptr<HttpPipeline> defaultHttpPipeline();

@@ -1,0 +1,9 @@
+module biz_network;
+namespace unicxx::biz_network;
+objc_prefix UCBizNetwork;
+java_package io.unicxx.biz_network;
+
+@internal @json
+struct TokenResponse {
+  uuid: optional<string>;
+}

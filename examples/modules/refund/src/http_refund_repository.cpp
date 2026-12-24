@@ -1,4 +1,4 @@
-#include "refund_repository.h"
+#include "http_refund_repository.h"
 
 #include "refund/refund_json.h"
 #include "unicxx/biz_network/biz_http_client.h"
@@ -118,39 +118,49 @@ HttpRefundRepository::HttpRefundRepository(std::shared_ptr<network::HttpPipeline
 
 Task<Result<RefundDetailPayload>> HttpRefundRepository::fetchDetail(
     const std::string &orderId,
-    std::shared_ptr<SerialQueue> resumeQueue) {
+    std::shared_ptr<SerialQueue> resumeQueue,
+    std::shared_ptr<CancelToken> cancelToken) {
     RefundDetailRequest body;
     body.action = "refund_detail";
     body.orderId = orderId;
     network::HttpResponse response = co_await pipeline_->sendAsync(
         biz_network::makeJsonPostRequest(kRefundDetailUrl, toJsonString(body)),
-        std::move(resumeQueue));
+        std::move(resumeQueue), std::move(cancelToken));
     co_return parseDetailResponse(response);
 }
 
 Task<Result<RefundQuotePayload>> HttpRefundRepository::quote(
-    const RefundQuoteRequest &request,
+    const RefundQuoteParams &params,
     std::shared_ptr<SerialQueue> resumeQueue,
-    network::RequestId *outRequestId) {
+    std::shared_ptr<CancelToken> cancelToken) {
+    RefundQuoteRequest body;
+    body.action = "refund_quote";
+    body.orderId = params.orderId;
+    body.ticketIds = params.ticketIds;
+    body.reasonCode = params.reasonCode;
+    body.paidCents = params.paidCents;
+    body.feeRatePercent = params.feeRatePercent;
     network::HttpResponse response = co_await pipeline_->sendAsync(
-        biz_network::makeJsonPostRequest(kRefundQuoteUrl, toJsonString(request)),
-        std::move(resumeQueue), outRequestId);
+        biz_network::makeJsonPostRequest(kRefundQuoteUrl, toJsonString(body)),
+        std::move(resumeQueue), std::move(cancelToken));
     co_return parseQuoteResponse(response);
 }
 
 Task<Result<std::string>> HttpRefundRepository::submit(
-    const RefundSubmitRequest &request,
+    const RefundSubmitParams &params,
     std::shared_ptr<SerialQueue> resumeQueue) {
+    RefundSubmitRequest body;
+    body.action = "refund_submit";
+    body.orderId = params.orderId;
+    body.ticketIds = params.ticketIds;
+    body.reasonCode = params.reasonCode;
+    body.remark = params.remark;
+    body.refundAmountCents = params.refundAmountCents;
+    body.feeCents = params.feeCents;
     network::HttpResponse response = co_await pipeline_->sendAsync(
-        biz_network::makeJsonPostRequest(kRefundSubmitUrl, toJsonString(request)),
+        biz_network::makeJsonPostRequest(kRefundSubmitUrl, toJsonString(body)),
         std::move(resumeQueue));
-    co_return parseSubmitResponse(response, request.orderId);
-}
-
-void HttpRefundRepository::cancel(network::RequestId requestId) {
-    if (pipeline_) {
-        pipeline_->cancel(requestId);
-    }
+    co_return parseSubmitResponse(response, params.orderId);
 }
 
 }  // namespace unicxx::mod::refund

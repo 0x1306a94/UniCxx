@@ -1,8 +1,8 @@
 #include "refund_controller.h"
 
+#include "http_refund_repository.h"
 #include "refund/refund_json.h"
 #include "refund/refund_observer.h"
-#include "refund_repository.h"
 #include "unicxx/biz_network/biz_http_client.h"
 #include "unicxx/network/http_pipeline.h"
 
@@ -359,6 +359,47 @@ TEST(RefundControllerTest, ReleaseAutomaticallyCancelsInFlightQuoteAndIgnoresLat
     heldQuote(network::HttpResponse{200, {}, R"({"fee_cents":100,"refund_amount_cents":19900})", ""});
     flushQueue(queue);
     EXPECT_FALSE(observer->latestState().refundAmountCents.has_value());
+
+    pool->shutdown();
+}
+
+TEST(RefundControllerTest, ReleaseDuringLoadCancelsRequestAndFreesController) {
+    auto pool = std::make_shared<ThreadPool>(2);
+    auto queue = std::make_shared<SerialQueue>(pool);
+    auto dispatcher = std::make_shared<InlineMainDispatcher>();
+    auto engine = std::make_shared<MockHttpEngine>();
+
+    // Engine holds the detail request forever and never calls back, even on cancel.
+    std::mutex heldMutex;
+    std::condition_variable heldCv;
+    bool detailSent = false;
+    engine->setHandler([&](const network::HttpRequest &, network::HttpCallback) {
+        {
+            std::lock_guard<std::mutex> lock(heldMutex);
+            detailSent = true;
+        }
+        heldCv.notify_all();
+    });
+
+    auto pipeline = std::make_shared<network::HttpPipeline>(engine);
+    auto repository = std::make_shared<HttpRefundRepository>(pipeline);
+    auto controller = RefundControllerImpl::create("ORD-103", queue, dispatcher, repository);
+    auto observer = std::make_shared<RecordingRefundObserver>();
+    controller->subscribe(observer);
+
+    controller->load();
+    {
+        std::unique_lock<std::mutex> lock(heldMutex);
+        ASSERT_TRUE(heldCv.wait_for(lock, std::chrono::seconds(2), [&]() {
+            return detailSent;
+        }));
+    }
+
+    controller.reset();
+    flushQueue(queue);  // runs onDispose() -> cancel -> schedules coroutine resume
+    flushQueue(queue);  // runs coroutine resume -> frame and controller released
+    EXPECT_EQ(engine->cancelledIds().size(), 1u);
+    EXPECT_EQ(observer.use_count(), 1);
 
     pool->shutdown();
 }

@@ -3,7 +3,6 @@
 #include "refund/refund_controller.h"
 #include "refund/refund_state.h"
 #include "refund_repository.h"
-#include "unicxx/network/http_engine.h"
 #include "unicxx/runtime/state_controller.h"
 
 #include <cstdint>
@@ -47,7 +46,7 @@ class RefundControllerImpl final : public RefundController,
     Task<void> submitAsync(std::string remark);
 
     void triggerQuoteLocked();
-    void cancelInFlightQuoteLocked();
+    void cancelInFlightLocked(std::shared_ptr<CancelToken> &cancelToken);
     void recomputeCanSubmitLocked(RefundState &state) const;
     int64_t selectedPaidCentsLocked() const;
     int32_t selectedFeeRatePercentLocked() const;
@@ -60,7 +59,8 @@ class RefundControllerImpl final : public RefundController,
     std::shared_ptr<logger::ILogger> logger_;
     std::shared_ptr<RefundObserver> observer_;
     uint64_t quoteEpoch_ = 0;
-    network::RequestId inFlightQuoteReqId_ = network::kInvalidRequestId;
+    std::shared_ptr<CancelToken> quoteCancelToken_;
+    std::shared_ptr<CancelToken> loadCancelToken_;
 };
 
 }  // namespace unicxx::mod::refund

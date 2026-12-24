@@ -307,6 +307,28 @@ TEST(NetworkModuleTest, CancelDuringAsyncInterceptorStopsDownstream) {
     EXPECT_EQ(engineCalls.load(), 0);
 }
 
+TEST(NetworkModuleTest, CancelDeliversCallbackWhenEngineSwallowsIt) {
+    // Engine never calls back, even on cancel.
+    auto httpEngine = std::make_shared<MockHttpEngine>();
+    auto pipeline = std::make_shared<HttpPipeline>(httpEngine);
+
+    int callbackCount = 0;
+    HttpResponse captured;
+    const RequestId requestId =
+        pipeline->send(HttpRequest{"GET", "/api/silent", {}, "", 1000}, [&](HttpResponse response) {
+            ++callbackCount;
+            captured = std::move(response);
+        });
+
+    EXPECT_EQ(callbackCount, 0);
+    pipeline->cancel(requestId);
+    pipeline->cancel(requestId);
+
+    EXPECT_EQ(callbackCount, 1);
+    EXPECT_FALSE(captured.isTransportOk());
+    EXPECT_EQ(httpEngine->cancelledIds().size(), 1u);
+}
+
 TEST(NetworkModuleTest, DuplicateCallbackDeliveryIsIgnored) {
     auto httpEngine = std::make_shared<MockHttpEngine>();
     httpEngine->setHandler([](const HttpRequest &, HttpCallback callback) {
