@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <unordered_set>
@@ -87,6 +88,9 @@ std::string buildCMakeManifest(const std::filesystem::path &outDir,
 
     std::unordered_set<std::string> seenPrefixes;
     for (const auto &mod : modules) {
+        if (!mod.hasPlatformApi()) {
+            continue;
+        }
         const std::string prefix = mod.objcPrefix.empty() ? "UC" : mod.objcPrefix;
         if (seenPrefixes.insert(prefix).second) {
             appleObjcPrefixes.push_back(prefix);
@@ -254,18 +258,23 @@ int main(int argc, char *argv[]) {
     }
 
     auto targets = splitComma(targetsArg);
+    std::vector<unicxx::idl::ModuleSpec> platformModules;
+    std::copy_if(modules.begin(), modules.end(), std::back_inserter(platformModules),
+                 [](const unicxx::idl::ModuleSpec &mod) {
+                     return mod.hasPlatformApi();
+                 });
     std::vector<unicxx::idl::GeneratedFile> outputs;
     for (const auto &target : targets) {
         if (target == "harmony-arkts") {
             outputs.push_back(unicxx::idl::generateMergedHarmonyDts(
-                modules, "libunicxx/src/main/cpp/types/libunicxx/generated/Index.d.ts"));
+                platformModules, "libunicxx/src/main/cpp/types/libunicxx/generated/Index.d.ts"));
             continue;
         }
         if (target == "harmony") {
             outputs.push_back(unicxx::idl::generateMergedHarmonyDts(
-                modules, "harmony/libunicxx/src/main/cpp/types/libunicxx/generated/Index.d.ts"));
+                platformModules, "harmony/libunicxx/src/main/cpp/types/libunicxx/generated/Index.d.ts"));
             auto napiGen = unicxx::idl::createHarmonyNapiGenerator();
-            for (const auto &mod : modules) {
+            for (const auto &mod : platformModules) {
                 for (auto &file : napiGen->generate(mod)) {
                     outputs.push_back(std::move(file));
                 }
@@ -290,7 +299,8 @@ int main(int argc, char *argv[]) {
             std::cerr << "unicxx-idlgen: unknown target '" << target << "'\n";
             return 1;
         }
-        for (const auto &mod : modules) {
+        const auto &targetModules = target == "cpp" ? modules : platformModules;
+        for (const auto &mod : targetModules) {
             for (auto &file : generator->generate(mod)) {
                 outputs.push_back(std::move(file));
             }

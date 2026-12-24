@@ -353,8 +353,15 @@ function(unicxx_add_module)
       list(APPEND _public_includes "${_gen_root}/harmony/napi")
     endif()
     list(APPEND _public_includes "${_gen_root}/cpp")
+    set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_CPP_DIRS "${_gen_root}/cpp")
 
-    set_property(GLOBAL APPEND PROPERTY UNICXX_IDL_MODULES "${MOD_NAME}")
+    # UNICXX_IDL_MODULES lists modules with platform bindings only; modules whose IDL declares
+    # nothing but @internal types generate C++ code only and are skipped by the registries.
+    if(UNICXX_GEN_APPLE_HEADERS OR UNICXX_GEN_ANDROID_SOURCES OR UNICXX_GEN_HARMONY_SOURCES)
+      set_property(GLOBAL APPEND PROPERTY UNICXX_IDL_MODULES "${MOD_NAME}")
+      set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_APPLE_DIRS
+        "${_gen_root}/apple/unicxx/${MOD_NAME}")
+    endif()
     set_property(GLOBAL PROPERTY "UNICXX_MOD_${MOD_NAME}_APPLE_PUBLIC_HEADERS"
       ${UNICXX_GEN_APPLE_HEADERS})
     set_property(GLOBAL PROPERTY "UNICXX_MOD_${MOD_NAME}_APPLE_PRIVATE_HEADERS"
@@ -365,9 +372,6 @@ function(unicxx_add_module)
       set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_APPLE_OBJC_PREFIXES
         ${UNICXX_GEN_APPLE_OBJC_PREFIXES})
     endif()
-    set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_APPLE_DIRS
-      "${_gen_root}/apple/unicxx/${MOD_NAME}")
-    set_property(GLOBAL APPEND PROPERTY UNICXX_MODULE_CPP_DIRS "${_gen_root}/cpp")
   endif()
 
   set(_local_files

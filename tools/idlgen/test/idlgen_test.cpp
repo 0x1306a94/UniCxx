@@ -390,6 +390,25 @@ interface PayService {
               std::string::npos);
 }
 
+TEST(IdlGenTest, DetectsModulesWithoutPlatformApi) {
+    constexpr const char *kInternalOnlyIdl = R"(
+module token;
+namespace unicxx::token;
+
+@internal @json
+struct TokenResponse {
+  uuid: optional<string>;
+}
+)";
+    auto internalOnly = parseIdl(kInternalOnlyIdl);
+    ASSERT_TRUE(internalOnly.ok()) << internalOnly.error;
+    EXPECT_FALSE(internalOnly.module.hasPlatformApi());
+
+    auto sample = parseIdl(kSampleIdl);
+    ASSERT_TRUE(sample.ok()) << sample.error;
+    EXPECT_TRUE(sample.module.hasPlatformApi());
+}
+
 TEST(IdlGenTest, ValidatesJsonAndInternalAnnotationConstraints) {
     // 1. @json struct referencing non-@json struct
     {

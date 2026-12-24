@@ -73,6 +73,23 @@ bool ModuleSpec::hasJsonTypes() const {
     return false;
 }
 
+bool ModuleSpec::hasPlatformApi() const {
+    if (!interfaces.empty() || !callbacks.empty()) {
+        return true;
+    }
+    for (const auto &item : enums) {
+        if (!item.internal) {
+            return true;
+        }
+    }
+    for (const auto &item : structs) {
+        if (!item.internal) {
+            return true;
+        }
+    }
+    return false;
+}
+
 namespace {
 
 enum class TokenKind {

@@ -124,6 +124,9 @@ struct ModuleSpec {
     const EnumSpec *findEnum(const std::string &name) const;
     const StructSpec *findStruct(const std::string &name) const;
     bool hasJsonTypes() const;
+    // True if any declaration is exposed to platform bindings (non-@internal type,
+    // callback, or interface). Modules without one only need C++ generation.
+    bool hasPlatformApi() const;
 };
 
 }  // namespace unicxx::idl
