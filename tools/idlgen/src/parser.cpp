@@ -1,6 +1,10 @@
 #include "parser.h"
 
+#include "generator.h"
+
 #include <cctype>
+#include <cstdint>
+#include <limits>
 #include <unordered_set>
 
 namespace unicxx::idl {
@@ -59,12 +63,7 @@ const StructSpec *ModuleSpec::findStruct(const std::string &name) const {
     return nullptr;
 }
 
-bool ModuleSpec::hasJsonTypes() const {
-    for (const auto &item : enums) {
-        if (item.json) {
-            return true;
-        }
-    }
+bool ModuleSpec::hasJsonStructs() const {
     for (const auto &item : structs) {
         if (item.json) {
             return true;
@@ -109,6 +108,8 @@ enum class TokenKind {
     Dot,
     At,
     Arrow,
+    Equals,
+    IntegerLiteral,
     Invalid,
 };
 
@@ -203,8 +204,22 @@ class Lexer {
                 continue;
             }
 
+            if (std::isdigit(static_cast<unsigned char>(ch)) != 0 ||
+                (ch == '-' && std::isdigit(static_cast<unsigned char>(peek(1))) != 0)) {
+                std::string digits;
+                digits.push_back(advance());
+                while (!eof() && std::isdigit(static_cast<unsigned char>(peek())) != 0) {
+                    digits.push_back(advance());
+                }
+                tokens.push_back({TokenKind::IntegerLiteral, std::move(digits), loc});
+                continue;
+            }
+
             advance();
             switch (ch) {
+                case '=':
+                    tokens.push_back({TokenKind::Equals, "=", loc});
+                    break;
                 case '{':
                     tokens.push_back({TokenKind::LBrace, "{", loc});
                     break;
@@ -340,6 +355,7 @@ class Parser {
 
     struct DeclAnnotations {
         bool json = false;
+        bool jsonString = false;
         bool internal = false;
         bool any() const {
             return json || internal;
@@ -513,8 +529,20 @@ class Parser {
                     return false;
                 }
                 if (check(TokenKind::LParen)) {
-                    error = formatError(current().location, "top-level '@json' does not accept arguments");
-                    return false;
+                    // Only `@json(string)` is accepted (string-encoded enums).
+                    advance();
+                    std::string mode;
+                    if (!consumeIdentifier(mode, "'string'", error)) {
+                        return false;
+                    }
+                    if (mode != "string") {
+                        error = formatError(atLoc, "top-level '@json' only accepts '(string)'");
+                        return false;
+                    }
+                    if (!consume(TokenKind::RParen, "')'", error)) {
+                        return false;
+                    }
+                    annotations.jsonString = true;
                 }
                 annotations.json = true;
             } else if (name == "internal") {
@@ -569,6 +597,7 @@ class Parser {
         EnumSpec spec;
         spec.location = current().location;
         spec.json = annotations.json;
+        spec.jsonString = annotations.jsonString;
         spec.internal = annotations.internal;
         advance();  // 'enum'
         if (!consumeIdentifier(spec.name, "enum name", result.error))
@@ -576,6 +605,7 @@ class Parser {
         if (!consume(TokenKind::LBrace, "'{'", result.error))
             return false;
 
+        int64_t nextValue = 0;
         while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
             EnumValueSpec value;
             value.location = current().location;
@@ -583,6 +613,25 @@ class Parser {
                 return false;
             if (!consumeIdentifier(value.name, "enum value", result.error))
                 return false;
+            if (check(TokenKind::Equals)) {
+                advance();
+                if (!check(TokenKind::IntegerLiteral)) {
+                    result.error = formatError(current().location, "expected integer after '='");
+                    return false;
+                }
+                const std::string &text = current().text;
+                // Bounded digit count keeps stoll in range; int32 range is checked below.
+                nextValue = text.size() > 12 ? std::numeric_limits<int64_t>::max() : std::stoll(text);
+                advance();
+            }
+            if (nextValue < std::numeric_limits<int32_t>::min() ||
+                nextValue > std::numeric_limits<int32_t>::max()) {
+                result.error = formatError(value.location,
+                                           "enum value '" + value.name + "' is out of i32 range");
+                return false;
+            }
+            value.value = static_cast<int32_t>(nextValue);
+            ++nextValue;
             spec.values.push_back(std::move(value));
             if (check(TokenKind::Comma)) {
                 advance();
@@ -604,6 +653,10 @@ class Parser {
     bool parseStruct(const DeclAnnotations &annotations, ParseResult &result) {
         StructSpec spec;
         spec.location = current().location;
+        if (annotations.jsonString) {
+            result.error = formatError(spec.location, "'@json(string)' is only allowed on enum");
+            return false;
+        }
         spec.json = annotations.json;
         spec.internal = annotations.internal;
         advance();  // 'struct'
@@ -965,6 +1018,12 @@ std::string validateModule(const ModuleSpec &module) {
         if (!definedNames.insert(name).second) {
             return formatError(loc, "duplicate declaration '" + name + "'");
         }
+        // Each declaration generates <snake_name>.h next to the <module>.h umbrella header.
+        if (toSnakeCase(name) == module.moduleName) {
+            return formatError(loc, "declaration '" + name + "' conflicts with module '" +
+                                        module.moduleName + "' umbrella header '" +
+                                        module.moduleName + ".h'");
+        }
         return {};
     };
 
@@ -975,17 +1034,22 @@ std::string validateModule(const ModuleSpec &module) {
             return formatError(e.location, "enum '" + e.name + "' must declare at least one value");
         }
         std::unordered_set<std::string> values;
+        std::unordered_set<int32_t> numericValues;
         std::unordered_set<std::string> jsonValues;
         for (const auto &v : e.values) {
             if (!values.insert(v.name).second) {
                 return formatError(v.location, "duplicate enum value '" + v.name + "' in '" + e.name + "'");
             }
-            if (!e.json && !v.jsonName.empty()) {
+            if (!numericValues.insert(v.value).second) {
+                return formatError(v.location, "duplicate enum number " + std::to_string(v.value) +
+                                                   " for '" + v.name + "' in '" + e.name + "'");
+            }
+            if (!e.jsonString && !v.jsonName.empty()) {
                 return formatError(v.location,
                                    "enum value '@json' requires enclosing enum '" + e.name +
-                                       "' to be annotated with @json");
+                                       "' to be annotated with @json(string)");
             }
-            if (e.json) {
+            if (e.jsonString) {
                 const std::string &key = v.jsonName.empty() ? v.name : v.jsonName;
                 if (!jsonValues.insert(key).second) {
                     return formatError(v.location,

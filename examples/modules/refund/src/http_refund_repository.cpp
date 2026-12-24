@@ -1,6 +1,11 @@
 #include "http_refund_repository.h"
 
-#include "refund/refund_json.h"
+#include "refund/refund_detail_request.h"
+#include "refund/refund_detail_response.h"
+#include "refund/refund_quote_request.h"
+#include "refund/refund_quote_response.h"
+#include "refund/refund_submit_request.h"
+#include "refund/refund_submit_response.h"
 #include "unicxx/biz_network/biz_http_client.h"
 #include "unicxx/network/http_pipeline.h"
 
@@ -17,7 +22,7 @@ constexpr const char *kRefundSubmitUrl = "https://httpbin.org/post?action=refund
 
 Result<RefundDetailPayload> parseDetailResponse(const network::HttpResponse &response) {
     auto parsed = biz_network::parseHttpJsonResponse(response, [](const std::string &body) {
-        return fromJsonString<RefundDetailResponse>(body);
+        return RefundDetailResponse::fromJson(body);
     });
     if (!parsed.isOk()) {
         return Result<RefundDetailPayload>::err(parsed.error());
@@ -58,7 +63,7 @@ Result<RefundDetailPayload> parseDetailResponse(const network::HttpResponse &res
 
 Result<RefundQuotePayload> parseQuoteResponse(const network::HttpResponse &response) {
     auto parsed = biz_network::parseHttpJsonResponse(response, [](const std::string &body) {
-        return fromJsonString<RefundQuoteResponse>(body);
+        return RefundQuoteResponse::fromJson(body);
     });
     if (!parsed.isOk()) {
         return Result<RefundQuotePayload>::err(parsed.error());
@@ -85,7 +90,7 @@ Result<RefundQuotePayload> parseQuoteResponse(const network::HttpResponse &respo
 Result<std::string> parseSubmitResponse(const network::HttpResponse &response,
                                         const std::string &orderId) {
     auto parsed = biz_network::parseHttpJsonResponse(response, [](const std::string &body) {
-        return fromJsonString<RefundSubmitResponse>(body);
+        return RefundSubmitResponse::fromJson(body);
     });
     if (!parsed.isOk()) {
         return Result<std::string>::err(parsed.error());
@@ -124,7 +129,7 @@ Task<Result<RefundDetailPayload>> HttpRefundRepository::fetchDetail(
     body.action = "refund_detail";
     body.orderId = orderId;
     network::HttpResponse response = co_await pipeline_->sendAsync(
-        biz_network::makeJsonPostRequest(kRefundDetailUrl, toJsonString(body)),
+        biz_network::makeJsonPostRequest(kRefundDetailUrl, body.toJson()),
         std::move(resumeQueue), std::move(cancelToken));
     co_return parseDetailResponse(response);
 }
@@ -141,7 +146,7 @@ Task<Result<RefundQuotePayload>> HttpRefundRepository::quote(
     body.paidCents = params.paidCents;
     body.feeRatePercent = params.feeRatePercent;
     network::HttpResponse response = co_await pipeline_->sendAsync(
-        biz_network::makeJsonPostRequest(kRefundQuoteUrl, toJsonString(body)),
+        biz_network::makeJsonPostRequest(kRefundQuoteUrl, body.toJson()),
         std::move(resumeQueue), std::move(cancelToken));
     co_return parseQuoteResponse(response);
 }
@@ -158,7 +163,7 @@ Task<Result<std::string>> HttpRefundRepository::submit(
     body.refundAmountCents = params.refundAmountCents;
     body.feeCents = params.feeCents;
     network::HttpResponse response = co_await pipeline_->sendAsync(
-        biz_network::makeJsonPostRequest(kRefundSubmitUrl, toJsonString(body)),
+        biz_network::makeJsonPostRequest(kRefundSubmitUrl, body.toJson()),
         std::move(resumeQueue));
     co_return parseSubmitResponse(response, params.orderId);
 }

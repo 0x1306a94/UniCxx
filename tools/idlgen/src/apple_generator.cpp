@@ -317,7 +317,7 @@ class AppleGenerator final : public ICodeGenerator {
             out << "#import <Foundation/Foundation.h>\n\n";
             out << "typedef NS_ENUM(NSInteger, " << objcEnum << ") {\n";
             for (size_t i = 0; i < e.values.size(); ++i) {
-                out << "    " << objcEnum << toPascalCase(e.values[i].name) << " = " << i << ",\n";
+                out << "    " << objcEnum << toPascalCase(e.values[i].name) << " = " << e.values[i].value << ",\n";
             }
             out << "};\n";
             files.push_back({appleDir + objcEnum + ".h", out.str()});

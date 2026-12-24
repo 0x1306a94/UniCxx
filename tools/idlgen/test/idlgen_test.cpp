@@ -312,7 +312,7 @@ namespace unicxx::mod::pay;
 objc_prefix UCPay;
 java_package io.unicxx.pay;
 
-@json
+@json(string)
 enum PayStatus {
   PENDING,
   @json("paid_ok")
@@ -352,17 +352,19 @@ interface PayService {
     EXPECT_TRUE(parsed.module.structs[1].internal);
 
     auto cppMap = indexByPath(createCppGenerator()->generate(parsed.module));
-    ASSERT_TRUE(cppMap.contains("cpp/pay/pay_json.h"));
+    EXPECT_FALSE(cppMap.contains("cpp/pay/pay_json.h"));
     ASSERT_TRUE(cppMap.contains("cpp/pay/pay_json.cpp"));
     ASSERT_TRUE(cppMap.contains("cpp/pay/pay_api_response.h"));
 
-    const auto &jsonHeader = cppMap["cpp/pay/pay_json.h"];
-    EXPECT_EQ(jsonHeader.find("yyjson.h"), std::string::npos);
-    EXPECT_NE(jsonHeader.find("std::string toJsonString(PayStatus value);"), std::string::npos);
-    EXPECT_NE(jsonHeader.find("std::string toJsonString(const PayItem& value);"), std::string::npos);
-    EXPECT_NE(jsonHeader.find("std::string toJsonString(const PayApiResponse& value);"),
+    // JSON entry points live on @json structs; headers never include yyjson
+    const auto &itemHeader = cppMap["cpp/pay/pay_item.h"];
+    EXPECT_EQ(itemHeader.find("yyjson.h"), std::string::npos);
+    EXPECT_NE(itemHeader.find("static unicxx::Result<PayItem> fromJson(std::string_view text);"),
               std::string::npos);
-    EXPECT_NE(jsonHeader.find("fromJsonString(std::string_view text)"), std::string::npos);
+    EXPECT_NE(itemHeader.find("std::string toJson() const;"), std::string::npos);
+    EXPECT_NE(cppMap["cpp/pay/pay_api_response.h"].find("fromJson(std::string_view text)"),
+              std::string::npos);
+    EXPECT_EQ(cppMap["cpp/pay/pay_status.h"].find("Json"), std::string::npos);
 
     const auto &jsonSource = cppMap["cpp/pay/pay_json.cpp"];
     EXPECT_NE(jsonSource.find("#include <yyjson.h>"), std::string::npos);
@@ -474,6 +476,76 @@ struct DupKey {
 )");
         EXPECT_FALSE(parsed.ok());
         EXPECT_NE(parsed.error.find("duplicate JSON key 'same'"), std::string::npos);
+    }
+}
+
+TEST(IdlGenTest, NumericEnumsSupportExplicitValuesAcrossTargets) {
+    constexpr const char *kEnumIdl = R"(
+module ticket;
+namespace unicxx::mod::ticket;
+objc_prefix UCTicket;
+java_package io.unicxx.ticket;
+
+@json
+enum TicketStatus {
+  NORMAL,
+  CHECKED_IN = 3,
+  REFUNDED,
+  INVALID = -1,
+}
+
+@json
+struct TicketInfo {
+  status: TicketStatus;
+}
+)";
+    auto parsed = parseIdl(kEnumIdl);
+    ASSERT_TRUE(parsed.ok()) << parsed.error;
+    const auto &values = parsed.module.enums[0].values;
+    ASSERT_EQ(values.size(), 4u);
+    EXPECT_EQ(values[0].value, 0);
+    EXPECT_EQ(values[1].value, 3);
+    EXPECT_EQ(values[2].value, 4);
+    EXPECT_EQ(values[3].value, -1);
+    EXPECT_FALSE(parsed.module.enums[0].jsonString);
+
+    auto cppMap = indexByPath(createCppGenerator()->generate(parsed.module));
+    const auto &enumHeader = cppMap["cpp/ticket/ticket_status.h"];
+    EXPECT_NE(enumHeader.find("CheckedIn = 3,"), std::string::npos);
+    EXPECT_NE(enumHeader.find("Refunded = 4,"), std::string::npos);
+    EXPECT_NE(enumHeader.find("Invalid = -1,"), std::string::npos);
+    const auto &jsonSource = cppMap["cpp/ticket/ticket_json.cpp"];
+    EXPECT_NE(jsonSource.find("yyjson_mut_sint(doc, static_cast<int64_t>(value))"), std::string::npos);
+    EXPECT_NE(jsonSource.find("case 3:"), std::string::npos);
+    EXPECT_NE(jsonSource.find("case -1:"), std::string::npos);
+    EXPECT_EQ(jsonSource.find("\"CHECKED_IN\""), std::string::npos);
+
+    auto androidMap = indexByPath(createAndroidGenerator()->generate(parsed.module));
+    EXPECT_NE(androidMap["android/io/unicxx/ticket/TicketStatus.kt"].find("CHECKED_IN(3)"),
+              std::string::npos);
+    auto appleMap = indexByPath(createAppleGenerator()->generate(parsed.module));
+    EXPECT_NE(appleMap["apple/unicxx/ticket/UCTicketStatus.h"].find("UCTicketStatusRefunded = 4,"),
+              std::string::npos);
+    auto harmonyMap = indexByPath(createHarmonyGenerator()->generate(parsed.module));
+    EXPECT_NE(harmonyMap["harmony/libunicxx/src/main/cpp/types/libunicxx/generated/Index.d.ts"].find(
+                  "INVALID = -1,"),
+              std::string::npos);
+}
+
+TEST(IdlGenTest, ValidatesEnumValueAndJsonModeConstraints) {
+    const std::pair<const char *, const char *> cases[] = {
+        {"module demo;\nenum E { A = 1, B = 1 }\n", "duplicate enum number 1"},
+        {"module demo;\nenum E { A = 2147483647, B }\n", "out of i32 range"},
+        {"module demo;\n@json\nenum E { @json(\"a\") A }\n", "to be annotated with @json(string)"},
+        {"module demo;\n@json(string)\nstruct S { a: string; }\n", "only allowed on enum"},
+        {"module demo;\n@json(number)\nenum E { A }\n", "only accepts '(string)'"},
+        {"module demo;\nenum E { A = }\n", "expected integer after '='"},
+        {"module ticket;\nstruct Ticket { a: string; }\n", "conflicts with module 'ticket' umbrella header"},
+    };
+    for (const auto &[idl, expectedError] : cases) {
+        auto parsed = parseIdl(idl);
+        EXPECT_FALSE(parsed.ok()) << idl;
+        EXPECT_NE(parsed.error.find(expectedError), std::string::npos) << parsed.error;
     }
 }
 

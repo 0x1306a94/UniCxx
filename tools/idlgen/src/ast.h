@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -36,6 +37,7 @@ struct TypeRef {
 struct EnumValueSpec {
     std::string name;
     std::string jsonName;
+    int32_t value = 0;  // explicit `NAME = N`, otherwise previous + 1 (first = 0)
     SourceLocation location;
 };
 
@@ -43,6 +45,7 @@ struct EnumSpec {
     std::string name;
     std::vector<EnumValueSpec> values;
     bool json = false;
+    bool jsonString = false;  // @json(string): encode by name instead of numeric value
     bool internal = false;
     SourceLocation location;
 };
@@ -123,7 +126,7 @@ struct ModuleSpec {
 
     const EnumSpec *findEnum(const std::string &name) const;
     const StructSpec *findStruct(const std::string &name) const;
-    bool hasJsonTypes() const;
+    bool hasJsonStructs() const;
     // True if any declaration is exposed to platform bindings (non-@internal type,
     // callback, or interface). Modules without one only need C++ generation.
     bool hasPlatformApi() const;

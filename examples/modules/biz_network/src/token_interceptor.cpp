@@ -1,6 +1,6 @@
 #include "unicxx/biz_network/token_interceptor.h"
 
-#include "biz_network/biz_network_json.h"
+#include "biz_network/token_response.h"
 #include "unicxx/logger/logger.h"
 
 #include <algorithm>
@@ -11,7 +11,7 @@ namespace unicxx::biz_network {
 namespace {
 
 std::optional<std::string> parseUuidToken(const std::string &body) {
-    auto parsed = fromJsonString<TokenResponse>(body);
+    auto parsed = TokenResponse::fromJson(body);
     if (!parsed.isOk() || !parsed.value().uuid.has_value() || parsed.value().uuid->empty()) {
         return std::nullopt;
     }

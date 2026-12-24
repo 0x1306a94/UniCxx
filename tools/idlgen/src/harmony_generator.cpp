@@ -150,7 +150,7 @@ void emitModuleDtsNamespace(std::ostringstream &out, const ModuleSpec &module) {
         }
         out << "    export enum " << e.name << " {\n";
         for (size_t i = 0; i < e.values.size(); ++i) {
-            out << "      " << e.values[i].name << " = " << i << ",\n";
+            out << "      " << e.values[i].name << " = " << e.values[i].value << ",\n";
         }
         out << "    }\n\n";
     }

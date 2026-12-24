@@ -3,7 +3,6 @@ namespace unicxx::mod::refund;
 objc_prefix UCRefund;
 java_package io.unicxx.refund;
 
-@json
 enum RefundPageStatus {
   IDLE,
   LOADING,
@@ -69,8 +68,16 @@ struct RefundSubmitRequest {
 }
 
 @internal @json
+enum RefundSubmitStatus {
+  ACCEPTED = 1,
+  PROCESSING = 2,
+  REJECTED = 9,
+}
+
+@internal @json
 struct RefundSubmitResponse {
   refund_no: optional<string>;
+  status: optional<RefundSubmitStatus>;
   json: optional<RefundSubmitRequest>;
   headers: optional<map<string, string>>;
 }

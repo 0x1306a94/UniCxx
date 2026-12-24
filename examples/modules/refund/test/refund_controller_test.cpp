@@ -1,7 +1,7 @@
 #include "refund_controller.h"
 
 #include "http_refund_repository.h"
-#include "refund/refund_json.h"
+#include "refund/refund.h"
 #include "refund/refund_observer.h"
 #include "unicxx/biz_network/biz_http_client.h"
 #include "unicxx/network/http_pipeline.h"
@@ -180,7 +180,7 @@ TEST(RefundControllerTest, LoadDetailAutoQuoteToggleAndSubmitFlow) {
             if (req.url.find("refund_detail") != std::string::npos) {
                 resp.body = sampleDetailJson();
             } else if (req.url.find("refund_quote") != std::string::npos) {
-                auto parsed = fromJsonString<RefundQuoteRequest>(req.body);
+                auto parsed = RefundQuoteRequest::fromJson(req.body);
                 ASSERT_TRUE(parsed.isOk()) << parsed.error().message;
                 int64_t paid = parsed.value().paidCents;
                 int32_t rate = parsed.value().feeRatePercent;
@@ -188,9 +188,9 @@ TEST(RefundControllerTest, LoadDetailAutoQuoteToggleAndSubmitFlow) {
                 RefundQuoteResponse quoteResp;
                 quoteResp.feeCents = fee;
                 quoteResp.refundAmountCents = paid - fee;
-                resp.body = toJsonString(quoteResp);
+                resp.body = quoteResp.toJson();
             } else if (req.url.find("refund_submit") != std::string::npos) {
-                auto parsed = fromJsonString<RefundSubmitRequest>(req.body);
+                auto parsed = RefundSubmitRequest::fromJson(req.body);
                 ASSERT_TRUE(parsed.isOk()) << parsed.error().message;
                 submittedRemark = parsed.value().remark;
                 resp.body = R"({"refund_no":"RF-ORD99-001"})";
@@ -527,37 +527,33 @@ TEST(RefundControllerTest, BizNetworkPipelineInjectsTokenAcrossRefundRepositoryR
 }
 
 TEST(RefundJsonTest, GeneratedJsonRoundTripAndExceptionFreeErrorHandling) {
-    // 1. Enum round-trip & invalid enum error
-    EXPECT_EQ(toJsonString(RefundPageStatus::Ready), "\"READY\"");
-    auto statusOk = fromJsonString<RefundPageStatus>("\"LOAD_ERROR\"");
-    ASSERT_TRUE(statusOk.isOk());
-    EXPECT_EQ(statusOk.value(), RefundPageStatus::LoadError);
-    auto statusBad = fromJsonString<RefundPageStatus>("\"UNKNOWN_STATUS\"");
-    EXPECT_TRUE(statusBad.isErr());
-
-    // 2. Nested struct + optional + map round-trip (nullopt omitted on serialize)
+    // 1. Nested struct + optional + map + numeric enum round-trip (nullopt omitted on serialize)
     RefundSubmitResponse original;
     original.refundNo = "RF-2026-01";
+    original.status = RefundSubmitStatus::Rejected;
     original.headers = std::map<std::string, std::string>{{"X-Trace", "abc123"}};
-    const std::string encoded = toJsonString(original);
+    const std::string encoded = original.toJson();
     EXPECT_EQ(encoded.find("\"json\""), std::string::npos);
-    auto decoded = fromJsonString<RefundSubmitResponse>(encoded);
+    EXPECT_NE(encoded.find("\"status\":9"), std::string::npos);
+    auto decoded = RefundSubmitResponse::fromJson(encoded);
     ASSERT_TRUE(decoded.isOk()) << decoded.error().message;
     EXPECT_EQ(decoded.value(), original);
+    EXPECT_TRUE(RefundSubmitResponse::fromJson(R"({"status":3})").isErr());
+    EXPECT_TRUE(RefundSubmitResponse::fromJson(R"({"status":"REJECTED"})").isErr());
 
-    // 3. Lenient decoding: missing / null fields keep C++ defaults
-    auto lenient = fromJsonString<RefundTicketItem>(R"({"ticket_id":"TK-9","paid_cents":null})");
+    // 2. Lenient decoding: missing / null fields keep C++ defaults
+    auto lenient = RefundTicketItem::fromJson(R"({"ticket_id":"TK-9","paid_cents":null})");
     ASSERT_TRUE(lenient.isOk()) << lenient.error().message;
     EXPECT_EQ(lenient.value().ticketId, "TK-9");
     EXPECT_EQ(lenient.value().passengerName, "");
     EXPECT_EQ(lenient.value().paidCents, 0);
     EXPECT_FALSE(lenient.value().refundable);
 
-    // 4. Exception-free error handling under -fno-exceptions
-    EXPECT_TRUE(fromJsonString<RefundTicketItem>("{invalid json").isErr());
-    EXPECT_TRUE(fromJsonString<RefundTicketItem>("[1,2,3]").isErr());
-    EXPECT_TRUE(fromJsonString<RefundTicketItem>(R"({"paid_cents":"not_a_number"})").isErr());
-    EXPECT_TRUE(fromJsonString<RefundReasonOption>(R"({"fee_rate_percent":999999999999})").isErr());
+    // 3. Exception-free error handling under -fno-exceptions
+    EXPECT_TRUE(RefundTicketItem::fromJson("{invalid json").isErr());
+    EXPECT_TRUE(RefundTicketItem::fromJson("[1,2,3]").isErr());
+    EXPECT_TRUE(RefundTicketItem::fromJson(R"({"paid_cents":"not_a_number"})").isErr());
+    EXPECT_TRUE(RefundReasonOption::fromJson(R"({"fee_rate_percent":999999999999})").isErr());
 }
 
 }  // namespace

@@ -416,7 +416,7 @@ std::vector<GeneratedFile> generateKotlinFiles(const ModuleSpec &module,
         out << "package " << pkg << "\n\n";
         out << "enum class " << e.name << "(val rawValue: Int) {\n";
         for (size_t i = 0; i < e.values.size(); ++i) {
-            out << "    " << e.values[i].name << "(" << i << ")"
+            out << "    " << e.values[i].name << "(" << e.values[i].value << ")"
                 << (i + 1 < e.values.size() ? "," : ";") << "\n";
         }
         out << "\n    companion object {\n";
